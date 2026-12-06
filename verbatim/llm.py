@@ -34,12 +34,17 @@ def local_model(name: str) -> str:
     return name
 
 
-def chat_model(*, temperature: float, format: OutputFormat = None, model: str | None = None) -> ChatOllama:
+def chat_model(
+    *, temperature: float, max_tokens: int, format: OutputFormat = None, model: str | None = None
+) -> ChatOllama:
+    # max_tokens is required: with constrained JSON output, models sometimes finish the JSON and then
+    # keep generating until the context fills, turning a ~10s call into minutes.
     return ChatOllama(
         model=local_model(model or os.getenv("OLLAMA_MODEL") or DEFAULT_CHAT_MODEL),
         base_url=base_url(),
         temperature=temperature,
         num_ctx=int(os.getenv("OLLAMA_NUM_CTX", str(DEFAULT_NUM_CTX))),
+        num_predict=max_tokens,
         format=format,
     )
 

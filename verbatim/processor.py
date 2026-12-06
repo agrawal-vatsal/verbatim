@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 class QueryProcessor:
     def __init__(self, db: "Database") -> None:
         self.db = db
-        self.llm = chat_model(temperature=0, format="json")
+        self.llm = chat_model(temperature=0, max_tokens=512, format="json")
 
         # Load prompt from file
         prompt_path = Path("prompts/extraction.txt")

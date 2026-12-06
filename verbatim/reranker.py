@@ -43,7 +43,7 @@ class RerankerResult(TypedDict):
 
 class LLMReranker:
     def __init__(self) -> None:
-        self.llm = chat_model(temperature=0, format=RANKING_SCHEMA)
+        self.llm = chat_model(temperature=0, max_tokens=512, format=RANKING_SCHEMA)
         self.prompt_template = Path("prompts/reranking.txt").read_text()
 
     def rerank(self, query: str, chunks: List[Dict[str, Any]], top_n: int = 5) -> RerankerResult:

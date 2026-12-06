@@ -9,7 +9,7 @@ from verbatim.llm import chat_model
 
 class Synthesizer:
     def __init__(self) -> None:
-        self.llm = chat_model(temperature=0.2)
+        self.llm = chat_model(temperature=0.2, max_tokens=1024)
 
         prompt_path = Path("prompts/synthesis.txt")
         self.prompt_template = ChatPromptTemplate.from_messages(

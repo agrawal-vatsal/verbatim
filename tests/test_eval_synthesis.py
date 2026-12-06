@@ -297,7 +297,9 @@ def test_main_with_judge(
     monkeypatch.setattr("verbatim.llm.ChatOllama", fake_chat_ollama)
 
     assert synthesis.main(["--judge"]) == 0
-    assert [(k["model"], k["temperature"], k["format"]) for k in judge_kwargs] == [("qwen3:8b", 0, "json")]
+    assert [(k["model"], k["temperature"], k["format"], k["num_predict"]) for k in judge_kwargs] == [
+        ("qwen3:8b", 0, "json", 512)
+    ]
     assert "with LLM judge" in capsys.readouterr().out
     (report,) = results.glob("*_synthesis.json")
     assert json.loads(report.read_text())["summary"]["scores"]["judge_faithful"] == 1.0

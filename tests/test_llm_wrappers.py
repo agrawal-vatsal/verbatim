@@ -40,7 +40,8 @@ def test_query_processor_extracts_json_and_injects_companies(monkeypatch: pytest
 
     assert result == payload
     assert created == [
-        {"model": "gemma4:12b", "base_url": DEFAULT_BASE_URL, "temperature": 0, "num_ctx": 8192, "format": "json"}
+        {"model": "gemma4:12b", "base_url": DEFAULT_BASE_URL, "temperature": 0, "num_ctx": 8192, "num_predict": 512,
+         "format": "json"}
     ]
     system, user = model.seen[0]
     assert "VALID COMPANIES: HDFC_Bank, Infosys" in system.content
@@ -63,6 +64,7 @@ def test_synthesizer_formats_context_and_returns_text(monkeypatch: pytest.Monkey
 
     assert answer == "Answer [HDFC_Bank, FY26, Q2, Page 14]"
     assert created[0]["temperature"] == 0.2 and created[0]["format"] is None
+    assert created[0]["num_predict"] == 1024
     system, user = model.seen[0]
     assert "Source: HDFC_Bank | FY26 Q2 | Page 14\nContent: NIM will improve" in system.content
     assert "Source: HDFC_Bank | FY26 Q1 | Page 3\nContent: CD ratio" in system.content
@@ -76,4 +78,5 @@ def test_llm_reranker_asks_for_a_bare_index_list(monkeypatch: pytest.MonkeyPatch
 
     assert created[0]["model"] == "gemma4:12b"
     assert created[0]["format"] == {"type": "array", "items": {"type": "integer"}}
+    assert created[0]["num_predict"] == 512
     assert "{query}" in r.prompt_template and "{chunks}" in r.prompt_template

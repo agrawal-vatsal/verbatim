@@ -257,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
 
     load_dotenv()
     synthesizer = Synthesizer()
-    judge = make_judge(chat_model(temperature=0, format="json", model=JUDGE_MODEL)) if args.judge else None
+    judge = make_judge(chat_model(temperature=0, max_tokens=512, format="json", model=JUDGE_MODEL)) if args.judge else None
 
     cases = load_cases("synthesis.jsonl", DATASETS_DIR)
     print(f"Running {len(cases)} synthesis cases" + (" with LLM judge" if judge else ""))

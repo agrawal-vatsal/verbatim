@@ -38,36 +38,36 @@ def test_chat_model_reads_overrides_from_env(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("OLLAMA_MODEL", "llama3.1:8b")
     monkeypatch.setenv("OLLAMA_NUM_CTX", "16384")
 
-    model = llm.chat_model(temperature=0.3)
+    model = llm.chat_model(temperature=0.3, max_tokens=256)
 
-    assert (model.model, model.base_url, model.num_ctx, model.temperature) == (
-        "llama3.1:8b", "http://localhost:9999", 16384, 0.3
+    assert (model.model, model.base_url, model.num_ctx, model.temperature, model.num_predict) == (
+        "llama3.1:8b", "http://localhost:9999", 16384, 0.3, 256
     )
 
 
 def test_chat_model_explicit_model_wins_over_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OLLAMA_MODEL", "llama3.1:8b")
-    assert llm.chat_model(temperature=0, model="qwen3:8b").model == "qwen3:8b"
+    assert llm.chat_model(temperature=0, max_tokens=64, model="qwen3:8b").model == "qwen3:8b"
 
 
 @pytest.mark.parametrize("url", ["https://api.openai.com/v1", "http://192.168.1.20:11434", "http://ollama.com"])
 def test_rejects_ollama_off_this_machine(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     monkeypatch.setenv("OLLAMA_BASE_URL", url)
     with pytest.raises(ValueError, match="must point at this machine"):
-        llm.chat_model(temperature=0)
+        llm.chat_model(temperature=0, max_tokens=64)
 
 
 @pytest.mark.parametrize("url", ["http://localhost:11434", "http://127.0.0.1:11434", "http://[::1]:11434"])
 def test_accepts_local_ollama(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     monkeypatch.setenv("OLLAMA_BASE_URL", url)
-    assert llm.chat_model(temperature=0).base_url == url
+    assert llm.chat_model(temperature=0, max_tokens=64).base_url == url
 
 
 @pytest.mark.parametrize("name", ["gpt-oss:120b-cloud", "kimi-k2:1t-cloud", "deepseek-v3.1:cloud"])
 def test_rejects_ollama_cloud_models(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     monkeypatch.setenv("OLLAMA_MODEL", name)
     with pytest.raises(ValueError, match="cloud model"):
-        llm.chat_model(temperature=0)
+        llm.chat_model(temperature=0, max_tokens=64)
 
 
 def test_embed_documents_sends_text_unchanged(fake_embeddings: list[FakeEmbeddings]) -> None:

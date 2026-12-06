@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from tests.conftest import RecordingChatModel
+from tests.conftest import FakeDecisionModel, RecordingChatModel
 from verbatim import processor, reranker, synthesizer
 from verbatim.llm import DEFAULT_BASE_URL
 
@@ -69,6 +69,24 @@ def test_synthesizer_formats_context_and_returns_text(monkeypatch: pytest.Monkey
     assert "Source: [HDFC_Bank, FY26, Q2, Page 14]\nContent: NIM will improve" in system.content
     assert "Source: [HDFC_Bank, FY26, Q1, Page 3]\nContent: CD ratio" in system.content
     assert user.content == "Question: NIM outlook?"
+
+
+def test_synthesizer_answerable_probability_asks_the_decision_model_with_the_real_question_file(
+    monkeypatch: pytest.MonkeyPatch, decision_model: FakeDecisionModel
+) -> None:
+    _install_fake_chat(monkeypatch)
+    decision_model.probability = 0.31
+    chunks = [{"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 14, "content": "NIM will improve"}]
+
+    assert synthesizer.Synthesizer().answerable_probability("NIM outlook?", chunks) == 0.31
+
+    (request,) = decision_model.requests
+    assert request["state"] == {
+        "question": "NIM outlook?",
+        "transcript_chunks": "Source: [HDFC_Bank, FY26, Q2, Page 14]\nContent: NIM will improve",
+    }
+    assert request["questions"]["q"] == json.loads(open("prompts/answerability.json").read())
+    assert request["questions"]["q"]["type"] == "noul"
 
 
 def test_llm_reranker_asks_for_a_bare_index_list(monkeypatch: pytest.MonkeyPatch) -> None:

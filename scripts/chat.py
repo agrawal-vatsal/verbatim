@@ -47,6 +47,12 @@ class ChatManager:
     WEIGHT_VEC: float = 1
     WEIGHT_KW: float = 1
 
+    # Below this answerability probability the pipeline refuses instead of synthesizing.
+    # On evals/datasets/synthesis.jsonl, unanswerable cases scored <= 0.18, the partial case 0.69 and
+    # answerable cases >= 0.90. It sits low in that gap because a wrong refusal hides an answer, while
+    # a wrong pass still reaches the synthesis prompt's own refusal rule.
+    ANSWERABLE_THRESHOLD: float = 0.3
+
     # ---------------------------------------------------------
 
     def __init__(self) -> None:
@@ -60,8 +66,10 @@ class ChatManager:
             extract=self._extract,
             retrieve=self._retrieve,
             rerank=self._rerank,
+            check_answerable=self._check_answerable,
             synthesize=self._synthesize,
             log=self._log_interaction,
+            answerable_threshold=self.ANSWERABLE_THRESHOLD,
         )
 
     @track_latency
@@ -121,6 +129,15 @@ class ChatManager:
         return self.reranker.rerank(query, candidates, top_n=self.FINAL_TOP_K)
 
     @track_latency
+    def _check_answerable(self, user_input: str, chunks: List[Dict[str, Any]]) -> Optional[float]:
+        """Phase 4a: Answerability gate. Like the reranker, it never blocks an answer on its own failure."""
+        try:
+            return self.synthesizer.answerable_probability(user_input, chunks)
+        except Exception as e:
+            print(f"⚠️ Answerability check unavailable, answering anyway: {e}")
+            return None
+
+    @track_latency
     def _synthesize(self, user_input: str, chunks: List[Dict[str, Any]]) -> str:
         """Phase 4: Final Synthesis."""
         return self.synthesizer.generate_answer(user_input, chunks)
@@ -133,6 +150,7 @@ class ChatManager:
             pre_ce_ids: List[str],
             post_ce_ids: List[str],
             displacement_score: float,
+            answerable_probability: Optional[float],
         ) -> None:
         """Phase 5: Telemetry Persistence."""
         total_time: int = sum(self.latencies.values())
@@ -150,6 +168,7 @@ class ChatManager:
             "processing_time_ms": self.latencies.get('_extract', 0),
             "retrieval_time_ms": self.latencies.get('_retrieve', 0),
             "rerank_time_ms": self.latencies.get('_rerank', 0),
+            "answerable_time_ms": self.latencies.get('_check_answerable', 0),
             "synthesis_time_ms": self.latencies.get('_synthesize', 0),
             "response_time_ms": total_time,
             "search_overlap_count": self.search_stats.get("overlap", 0),
@@ -158,6 +177,7 @@ class ChatManager:
             "pre_ce_chunk_ids": pre_ce_ids,
             "post_ce_chunk_ids": post_ce_ids,
             "reranker_displacement": displacement_score,
+            "answerable_probability": answerable_probability,
         }
         try:
             self.db.log_query(telemetry)

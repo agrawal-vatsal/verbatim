@@ -1,0 +1,8 @@
+{
+  "type": "noul",
+  "instructions": "The state holds a user's question about a company's earnings call and the transcript chunks retrieved for it. Do the chunks contain the information needed to answer the question, at least in part?",
+  "criteria": {
+    "true": "At least one chunk states facts that directly answer the question or a substantial part of it.",
+    "false": "No chunk states facts that answer the question; the chunks are about other topics, periods or companies."
+  }
+}

@@ -7,6 +7,7 @@ import pytest
 from scripts import chat
 from tests.conftest import run_main
 from verbatim.reranker import RerankerResult
+from verbatim.synthesizer import REFUSAL_TEXT
 
 CANDIDATES: list[dict[str, Any]] = [
     {"id": "a", "content": "both", "rrf_score": 0.033, "found_by_vector": True, "found_by_keyword": True},
@@ -21,6 +22,8 @@ class Fakes:
     extracted: dict[str, Any] = field(default_factory=lambda: dict(EXTRACTED))
     candidates: list[dict[str, Any]] = field(default_factory=lambda: list(CANDIDATES))
     log_error: Exception | None = None
+    answerable: float = 0.9
+    answerable_error: Exception | None = None
     search_calls: list[dict[str, Any]] = field(default_factory=list)
     logged: list[dict[str, Any]] = field(default_factory=list)
     synth_calls: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
@@ -54,6 +57,11 @@ class Fakes:
         )
 
     # Synthesizer
+    def answerable_probability(self, question: str, chunks: list[dict[str, Any]]) -> float:
+        if self.answerable_error:
+            raise self.answerable_error
+        return self.answerable
+
     def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str:
         self.synth_calls.append((question, chunks))
         return "the answer"
@@ -160,8 +168,9 @@ def test_run_pipeline_happy_path(fakes: Fakes, capsys: pytest.CaptureFixture[str
     assert log["pre_ce_chunk_ids"] == ["a", "b", "c"]
     assert log["post_ce_chunk_ids"] == ["c", "b"]
     assert log["reranker_displacement"] == 0.42
+    assert log["answerable_probability"] == 0.9
     assert (log["search_overlap_count"], log["vector_signal"], log["keyword_signal"]) == (1, 1, 1)
-    stages = ["processing_time_ms", "retrieval_time_ms", "rerank_time_ms", "synthesis_time_ms"]
+    stages = ["processing_time_ms", "retrieval_time_ms", "rerank_time_ms", "answerable_time_ms", "synthesis_time_ms"]
     assert log["response_time_ms"] == sum(log[s] for s in stages)
 
     out = capsys.readouterr().out
@@ -208,8 +217,33 @@ def test_run_pipeline_survives_telemetry_failure(fakes: Fakes, capsys: pytest.Ca
     assert "the answer" in out
 
 
+def test_run_pipeline_refuses_and_logs_when_chunks_cannot_answer(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.answerable = chat.ChatManager.ANSWERABLE_THRESHOLD - 0.01
+    state = chat.ChatManager().run_pipeline("What about NIM?")
+
+    assert fakes.synth_calls == []
+    assert state["answer"] == REFUSAL_TEXT
+    assert REFUSAL_TEXT in capsys.readouterr().out
+    log = fakes.logged[0]
+    assert log["answerable_probability"] == fakes.answerable
+    assert log["synthesis_time_ms"] == 0
+
+
+def test_run_pipeline_answers_when_answerability_check_fails(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.answerable_error = ConnectionError("model not found")
+    state = chat.ChatManager().run_pipeline("What about NIM?")
+
+    assert state["answer"] == "the answer"
+    assert "Answerability check unavailable, answering anyway: model not found" in capsys.readouterr().out
+    assert fakes.logged[0]["answerable_probability"] is None
+
+
 def test_log_interaction_with_no_chunks_logs_null_top_score(fakes: Fakes) -> None:
-    chat.ChatManager()._log_interaction("q", EXTRACTED, [], [], [], 0.0)
+    chat.ChatManager()._log_interaction("q", EXTRACTED, [], [], [], 0.0, None)
     assert fakes.logged[0]["top_distance"] is None
 
 

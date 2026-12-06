@@ -1,10 +1,15 @@
+import json
 from pathlib import Path
 from typing import Any
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
-from verbatim.llm import chat_model
+from verbatim.llm import chat_model, probability_true
+
+# The fallback sentence prompts/synthesis.txt tells the model to use; the answerability gate
+# returns it verbatim, so both kinds of refusal read the same and the evals detect both.
+REFUSAL_TEXT = "The provided transcripts do not contain sufficient information to answer this question."
 
 
 def format_context(chunks: list[dict[str, Any]]) -> str:
@@ -29,6 +34,12 @@ class Synthesizer:
         )
 
         self.chain = self.prompt_template | self.llm | StrOutputParser()
+        self.answerability_question = json.loads(Path("prompts/answerability.json").read_text())
+
+    def answerable_probability(self, question: str, chunks: list[dict[str, Any]]) -> float:
+        """Probability that the chunks hold enough to answer the question, from the decision model."""
+        state = {"question": question, "transcript_chunks": format_context(chunks)}
+        return probability_true(state, self.answerability_question)
 
     def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str:
         return self.chain.invoke(

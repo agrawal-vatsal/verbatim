@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from tests.conftest import FakeDecisionModel
 from verbatim import llm
 
 
@@ -88,3 +89,31 @@ def test_embeddings_are_guarded_too(monkeypatch: pytest.MonkeyPatch, fake_embedd
     with pytest.raises(ValueError, match="must point at this machine"):
         llm.embed_query("q")
     assert fake_embeddings == []
+
+
+NOUL_QUESTION = {"type": "noul", "instructions": "Is it a greeting?", "criteria": {"true": "yes", "false": "no"}}
+
+
+def test_probability_true_asks_the_local_decision_model(decision_model: FakeDecisionModel) -> None:
+    decision_model.probability = 0.83
+
+    assert llm.probability_true("Hello World", NOUL_QUESTION) == 0.83
+    assert decision_model.hosts == [llm.DEFAULT_BASE_URL]
+    assert decision_model.requests == [
+        {"model": llm.DECISION_MODEL, "state": "Hello World", "questions": {"q": NOUL_QUESTION}}
+    ]
+
+
+def test_probability_true_rejects_an_answer_that_is_not_yes_no(decision_model: FakeDecisionModel) -> None:
+    decision_model.answer_type = "choice"
+    with pytest.raises(TypeError, match="expected a yes/no \\(noul\\) answer"):
+        llm.probability_true("x", NOUL_QUESTION)
+
+
+def test_probability_true_is_guarded_like_every_model(
+    monkeypatch: pytest.MonkeyPatch, decision_model: FakeDecisionModel
+) -> None:
+    monkeypatch.setenv("OLLAMA_BASE_URL", "https://ollama.example.com")
+    with pytest.raises(ValueError, match="must point at this machine"):
+        llm.probability_true("x", NOUL_QUESTION)
+    assert decision_model.requests == []

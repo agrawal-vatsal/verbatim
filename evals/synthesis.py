@@ -2,24 +2,24 @@
 
 Each case gives a question plus hand-written transcript chunks and says what a
 correct answer looks like. Deterministic graders decide pass/fail; an optional
-LLM judge (--judge) adds a faithfulness score for information only.
+judge (--judge) adds the decision model's probability that the answer is faithful,
+for information only.
 
 Run: make eval-synthesis   (local: one Ollama call per case, two with --judge)
 """
 
 import argparse
+import json
 import re
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
 from dotenv import load_dotenv
-from langchain_core.output_parsers import JsonOutputParser
-from langchain_core.prompts import ChatPromptTemplate
 
 from evals import harness
 from evals.harness import CaseResult, finish, load_cases, run_cases
-from verbatim.llm import chat_model
+from verbatim.llm import DECISION_MODEL, probability_true
 from verbatim.synthesizer import Synthesizer, format_context
 
 NAME = "synthesis"
@@ -27,8 +27,6 @@ DEFAULT_THRESHOLD = 0.85
 DATASETS_DIR = harness.DATASETS_DIR
 RESULTS_DIR = harness.RESULTS_DIR
 
-# Must match the fallback sentence prompts/synthesis.txt tells the model to use.
-REFUSAL_TEXT = "The provided transcripts do not contain sufficient information to answer this question."
 _REFUSAL_RE = re.compile(r"\b(?:do|does)\s+not\s+contain\s+(?:sufficient|enough)\s+information\b", re.IGNORECASE)
 
 EXPECTATIONS = ("answer", "partial", "refuse", "any")
@@ -45,7 +43,8 @@ class SynthesizerLike(Protocol):
     def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str: ...
 
 
-Judge = Callable[[str, str, str], dict[str, Any]]
+# (question, context, answer) -> probability that the answer is faithful to the context.
+Judge = Callable[[str, str, str], float]
 
 
 # --- Citation parsing -------------------------------------------------------------
@@ -171,21 +170,15 @@ def forbidden_absent(answer: str, forbidden: list[str]) -> float:
     return 0.0 if any(f.lower() in lowered for f in forbidden) else 1.0
 
 
-# --- Optional LLM judge ---------------------------------------------------------------
+# --- Optional judge ------------------------------------------------------------------
 
-JUDGE_PROMPT_PATH = Path("prompts/judge_faithfulness.txt")
-# A different model family from the synthesizer, so it isn't grading its own answers.
-JUDGE_MODEL = "qwen3:8b"
+JUDGE_QUESTION_PATH = Path("prompts/judge_faithfulness.json")
 
 
-def make_judge(llm: Any) -> Judge:
-    chain = ChatPromptTemplate.from_messages([("system", JUDGE_PROMPT_PATH.read_text())]) | llm | JsonOutputParser()
-
-    def judge(question: str, context: str, answer: str) -> dict[str, Any]:
-        verdict: dict[str, Any] = chain.invoke({"question": question, "context": context, "answer": answer})
-        return verdict
-
-    return judge
+def faithfulness_judge(question: str, context: str, answer: str) -> float:
+    # A decision model, not the synthesizer's family, so it isn't grading its own answers.
+    judge_question = json.loads(JUDGE_QUESTION_PATH.read_text())
+    return probability_true({"question": question, "context": context, "answer": answer}, judge_question)
 
 
 # --- Case evaluation ------------------------------------------------------------------
@@ -232,9 +225,7 @@ def evaluate_case(case: dict[str, Any], synthesizer: SynthesizerLike, judge: Jud
 
     if judge is not None:
         try:
-            verdict = judge(question, format_context(chunks), answer)
-            scores["judge_faithful"] = 1.0 if verdict.get("faithful") is True else 0.0
-            details["judge"] = verdict
+            scores["judge_faithful"] = judge(question, format_context(chunks), answer)
         except Exception as e:  # noqa: BLE001 - the judge is informational; never fail a case on it
             details["judge_error"] = f"{type(e).__name__}: {e}"
 
@@ -243,16 +234,16 @@ def evaluate_case(case: dict[str, Any], synthesizer: SynthesizerLike, judge: Jud
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Eval cited answer synthesis (local, via Ollama).")
-    parser.add_argument("--judge", action="store_true", help=f"also score faithfulness with an LLM judge ({JUDGE_MODEL})")
+    parser.add_argument("--judge", action="store_true", help=f"also score faithfulness with the decision model ({DECISION_MODEL})")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="minimum pass rate")
     args = parser.parse_args(argv)
 
     load_dotenv()
     synthesizer = Synthesizer()
-    judge = make_judge(chat_model(temperature=0, max_tokens=512, format="json", model=JUDGE_MODEL)) if args.judge else None
+    judge = faithfulness_judge if args.judge else None
 
     cases = load_cases("synthesis.jsonl", DATASETS_DIR)
-    print(f"Running {len(cases)} synthesis cases" + (" with LLM judge" if judge else ""))
+    print(f"Running {len(cases)} synthesis cases" + (f" with {DECISION_MODEL} judge" if judge else ""))
     results = run_cases(cases, lambda case: evaluate_case(case, synthesizer, judge))
     return finish(NAME, results, args.threshold, results_dir=RESULTS_DIR)
 

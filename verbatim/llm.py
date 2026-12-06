@@ -1,10 +1,13 @@
 """Every model Verbatim uses runs in Ollama on this machine; this module is the only place they are built."""
 
 import os
+from collections.abc import Mapping
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+import ollama
 from langchain_ollama import ChatOllama, OllamaEmbeddings
+from ollama import SystemOneContent, SystemOneNoulAnswer
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_CHAT_MODEL = "gemma4:12b"
@@ -16,6 +19,9 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 EMBED_MODEL = "qwen3-embedding:0.6b"
 # Qwen3-Embedding is asymmetric: queries carry a task instruction, documents are embedded as-is.
 QUERY_INSTRUCTION = "Given a question about a company's earnings call, retrieve transcript passages that answer it"
+
+# A System One decision model: it answers yes/no questions with a probability instead of text.
+DECISION_MODEL = "autotrust-jev:9b"
 
 OutputFormat = Literal["json"] | dict[str, Any] | None
 
@@ -60,3 +66,14 @@ def embed_documents(texts: list[str]) -> list[list[float]]:
 
 def embed_query(text: str) -> list[float]:
     return _embedder().embed_query(f"Instruct: {QUERY_INSTRUCTION}\nQuery: {text}")
+
+
+def probability_true(state: SystemOneContent, question: Mapping[str, Any]) -> float:
+    """Probability, from the decision model, that a yes/no ("noul") question is true of `state`."""
+    response = ollama.Client(host=base_url()).systemone(
+        model=local_model(DECISION_MODEL), state=state, questions={"q": question}
+    )
+    answer = response.answers["q"]
+    if not isinstance(answer, SystemOneNoulAnswer):
+        raise TypeError(f"expected a yes/no (noul) answer from {DECISION_MODEL}, got {answer.type!r}")
+    return answer.noul

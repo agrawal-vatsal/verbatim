@@ -1,6 +1,6 @@
 """End-to-end eval of the query pipeline against the real database.
 
-Drives ChatManager's stages (_extract, _retrieve, _rerank, _synthesize) for each
+Drives ChatManager's stages (_extract, _retrieve, _rerank, _check_answerable, _synthesize) for each
 case and checks guardrails, scope filtering and citations. It deliberately skips
 _log_interaction / run_pipeline so evals never write to query_logs.
 
@@ -22,7 +22,9 @@ from evals.synthesis import (
     parse_citations,
 )
 from verbatim.db import Database
+from verbatim.graph import gate_passes
 from verbatim.reranker import RerankerResult
+from verbatim.synthesizer import REFUSAL_TEXT
 
 NAME = "pipeline"
 DEFAULT_THRESHOLD = 0.8
@@ -35,12 +37,15 @@ STAGES = ("extract", "retrieve")  # stages that can stop the pipeline early
 
 class ManagerLike(Protocol):
     latencies: dict[str, int]
+    ANSWERABLE_THRESHOLD: float
 
     def _extract(self, user_input: str) -> dict[str, Any] | None: ...
 
     def _retrieve(self, extracted: dict[str, Any]) -> list[dict[str, Any]]: ...
 
     def _rerank(self, query: str, candidates: list[dict[str, Any]]) -> RerankerResult: ...
+
+    def _check_answerable(self, user_input: str, chunks: list[dict[str, Any]]) -> float | None: ...
 
     def _synthesize(self, user_input: str, chunks: list[dict[str, Any]]) -> str: ...
 
@@ -126,11 +131,15 @@ def evaluate_case(case: dict[str, Any], manager: ManagerLike) -> CaseResult:
         else:
             reranked = manager._rerank(str(extracted["search_query"]), candidates)
             chunks = reranked["chunks"]
-            answer = manager._synthesize(question, chunks)
+            probability = manager._check_answerable(question, chunks)
+            gated = not gate_passes(probability, manager.ANSWERABLE_THRESHOLD)
+            answer = REFUSAL_TEXT if gated else manager._synthesize(question, chunks)
             citations, malformed = parse_citations(answer)
             details.update({
                 "final_sources": [[c["company"], c["fy"], c["quarter"], c["page_number"]] for c in chunks],
                 "displacement": reranked["displacement_score"],
+                "answerable_probability": probability,
+                "gated": gated,
                 "answer": answer,
                 "citations": [list(c) for c in citations],
                 "malformed_citations": malformed,

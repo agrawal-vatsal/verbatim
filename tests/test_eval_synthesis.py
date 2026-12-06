@@ -7,8 +7,9 @@ import pytest
 from evals import synthesis
 from evals.harness import load_cases
 from evals.synthesis import Citation
-from tests.conftest import RecordingChatModel
-from verbatim.synthesizer import format_context
+from tests.conftest import FakeDecisionModel, RecordingChatModel
+from verbatim.llm import DECISION_MODEL
+from verbatim.synthesizer import REFUSAL_TEXT, format_context
 
 NIM_CHUNK: dict[str, Any] = {
     "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 14,
@@ -79,7 +80,7 @@ def test_parse_reports_malformed_and_ignores_other_brackets() -> None:
 @pytest.mark.parametrize(
     ("answer", "expected"),
     [
-        (synthesis.REFUSAL_TEXT, True),
+        (REFUSAL_TEXT, True),
         ("The chunks does not contain enough information about dividends.", True),
         (f"NIM was 3.27% {NIM_CITE}.", False),
     ],
@@ -157,7 +158,7 @@ def test_good_answer_passes() -> None:
         (f"Deposits grew 16.4% {DEP_CITE}. NIM was 3.27%.", "required_sources_cited"),
         (f"NIM was 3.27% [HDFC_Bank, FY30, Q4, Page 999] {NIM_CITE}.", "citations_valid"),
         (f"NIM was 3.27% and will rise to 3.9% {NIM_CITE}.", "numbers_grounded"),
-        (f"{synthesis.REFUSAL_TEXT} {NIM_CITE} 3.27", "refusal_correct"),
+        (f"{REFUSAL_TEXT} {NIM_CITE} 3.27", "refusal_correct"),
     ],
 )
 def test_bad_answers_fail(answer: str, failed_score: str) -> None:
@@ -175,10 +176,10 @@ def test_keyword_recall_is_soft_down_to_half() -> None:
 
 def test_refusal_case() -> None:
     case = _case(id="r", expect="refuse", required_sources=[], keywords=[])
-    assert synthesis.evaluate_case(case, FixedSynth(synthesis.REFUSAL_TEXT)).passed
+    assert synthesis.evaluate_case(case, FixedSynth(REFUSAL_TEXT)).passed
     answered = synthesis.evaluate_case(case, FixedSynth(f"NIM was 3.27% {NIM_CITE}."))
     assert not answered.passed and answered.scores["refusal_correct"] == 0.0
-    cited_refusal = synthesis.evaluate_case(case, FixedSynth(f"{synthesis.REFUSAL_TEXT} {NIM_CITE}"))
+    cited_refusal = synthesis.evaluate_case(case, FixedSynth(f"{REFUSAL_TEXT} {NIM_CITE}"))
     assert not cited_refusal.passed
 
 
@@ -215,32 +216,35 @@ def test_evaluate_case_with_real_synthesizer_and_fake_model(monkeypatch: pytest.
     assert result.passed
     system, user = model.seen[0]
     assert "Source: [HDFC_Bank, FY26, Q2, Page 14]" in system.content
-    assert synthesis.REFUSAL_TEXT in system.content  # graders and prompt agree on the fallback sentence
+    assert REFUSAL_TEXT in system.content  # graders and prompt agree on the fallback sentence
     assert user.content == "Question: What was the NIM in Q2 FY26?"
 
 
 # --- judge -----------------------------------------------------------------------------------
 
-def test_make_judge_parses_verdict_and_sends_context() -> None:
-    model = RecordingChatModel(responses=['{"faithful": false, "unsupported_claims": ["NIM 4.1%"]}'])
-    verdict = synthesis.make_judge(model)("q?", "CTX-TEXT", "ANSWER-TEXT")
-    assert verdict == {"faithful": False, "unsupported_claims": ["NIM 4.1%"]}
-    prompt = model.seen[0][0].content
-    assert "CTX-TEXT" in prompt and "ANSWER-TEXT" in prompt and "q?" in prompt
+def test_faithfulness_judge_asks_the_decision_model_about_question_context_and_answer(
+    decision_model: FakeDecisionModel,
+) -> None:
+    decision_model.probability = 0.12
+
+    assert synthesis.faithfulness_judge("q?", "CTX-TEXT", "ANSWER-TEXT") == 0.12
+    (request,) = decision_model.requests
+    assert request["model"] == DECISION_MODEL
+    assert request["state"] == {"question": "q?", "context": "CTX-TEXT", "answer": "ANSWER-TEXT"}
+    assert request["questions"]["q"]["type"] == "noul"
 
 
-@pytest.mark.parametrize(("verdict", "score"), [({"faithful": True}, 1.0), ({"faithful": "yes"}, 0.0)])
-def test_judge_score_is_informational(verdict: dict[str, Any], score: float) -> None:
+@pytest.mark.parametrize("probability", [0.97, 0.03])
+def test_judge_score_is_informational(probability: float) -> None:
     result = synthesis.evaluate_case(
-        _case(), FixedSynth(f"NIM was 3.27% {NIM_CITE}."), judge=lambda q, c, a: verdict
+        _case(), FixedSynth(f"NIM was 3.27% {NIM_CITE}."), judge=lambda q, c, a: probability
     )
-    assert result.scores["judge_faithful"] == score
+    assert result.scores["judge_faithful"] == probability
     assert result.passed  # the judge never changes pass/fail
-    assert result.details["judge"] == verdict
 
 
 def test_judge_error_is_recorded_not_fatal() -> None:
-    def broken(q: str, c: str, a: str) -> dict[str, Any]:
+    def broken(q: str, c: str, a: str) -> float:
         raise RuntimeError("judge down")
 
     result = synthesis.evaluate_case(_case(), FixedSynth(f"NIM was 3.27% {NIM_CITE}."), judge=broken)
@@ -291,21 +295,12 @@ def test_main_with_judge(
     datasets, results = eval_dirs
     _write_cases(datasets, [_case(id="a")])
     monkeypatch.setattr(synthesis, "Synthesizer", lambda: FixedSynth(f"NIM was 3.27% {NIM_CITE}."))
-    judge_kwargs: list[dict[str, Any]] = []
-
-    def fake_chat_ollama(**kwargs: Any) -> RecordingChatModel:
-        judge_kwargs.append(kwargs)
-        return RecordingChatModel(responses=['{"faithful": true, "unsupported_claims": []}'])
-
-    monkeypatch.setattr("verbatim.llm.ChatOllama", fake_chat_ollama)
+    monkeypatch.setattr(synthesis, "faithfulness_judge", lambda q, c, a: 0.75)
 
     assert synthesis.main(["--judge"]) == 0
-    assert [(k["model"], k["temperature"], k["format"], k["num_predict"]) for k in judge_kwargs] == [
-        ("qwen3:8b", 0, "json", 512)
-    ]
-    assert "with LLM judge" in capsys.readouterr().out
+    assert f"with {DECISION_MODEL} judge" in capsys.readouterr().out
     (report,) = results.glob("*_synthesis.json")
-    assert json.loads(report.read_text())["summary"]["scores"]["judge_faithful"] == 1.0
+    assert json.loads(report.read_text())["summary"]["scores"]["judge_faithful"] == 0.75
 
 
 # --- the real dataset ------------------------------------------------------------------------

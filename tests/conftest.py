@@ -10,6 +10,7 @@ import dotenv
 import psycopg
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from ollama import SystemOneResponse
 from pydantic import Field
 
 # Never let tests read the developer's real .env (real keys, real DATABASE_URL).
@@ -116,6 +117,40 @@ class RecordingChatModel(FakeListChatModel):
     def _call(self, *args: Any, **kwargs: Any) -> str:
         self.seen.append(args[0])
         return super()._call(*args, **kwargs)
+
+
+# --- Fake decision model (autotrust-jev via ollama.Client.systemone) ---------------
+
+@dataclass
+class FakeDecisionModel:
+    """Stands in for ollama.Client: records each systemone request and answers every question
+    with `probability`, parsed through the real SystemOneResponse type."""
+
+    probability: float = 0.8
+    answer_type: str = "noul"
+    hosts: list[str] = field(default_factory=list)
+    requests: list[dict[str, Any]] = field(default_factory=list)
+
+    def client(self, host: str) -> "FakeDecisionModel":
+        self.hosts.append(host)
+        return self
+
+    def systemone(self, *, model: str, state: Any, questions: dict[str, Any]) -> SystemOneResponse:
+        self.requests.append({"model": model, "state": state, "questions": questions})
+        if self.answer_type == "noul":
+            answer: dict[str, Any] = {"type": "noul", "noul": self.probability}
+        else:
+            answer = {"type": "choice", "choice": "a", "probabilities": {"a": 1.0}, "confidence": 1.0}
+        return SystemOneResponse.model_validate(
+            {"model": model, "answers": {k: answer for k in questions}, "usage": {"input_tokens": 1, "output_tokens": 1}}
+        )
+
+
+@pytest.fixture
+def decision_model(monkeypatch: pytest.MonkeyPatch) -> FakeDecisionModel:
+    fake = FakeDecisionModel()
+    monkeypatch.setattr("ollama.Client", lambda host: fake.client(host))
+    return fake
 
 
 # --- Running scripts as __main__ ---------------------------------------------------

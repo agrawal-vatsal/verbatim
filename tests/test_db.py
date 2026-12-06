@@ -68,21 +68,26 @@ def test_search_similar_chunks_with_all_filters(fake_db: FakeDB) -> None:
 
 
 def test_log_query_maps_fields_and_defaults(fake_db: FakeDB) -> None:
-    Database().log_query({"question": "q", "company_filter": "HDFC_Bank", "reranker_displacement": 0.5})
+    Database().log_query({
+        "question": "q", "company_filter": "HDFC_Bank", "reranker_displacement": 0.5,
+        "answerable_time_ms": 900, "answerable_probability": 0.12,
+    })
 
     sql, params = fake_db.executed[0]
     assert "INSERT INTO query_logs" in sql
-    assert len(params) == 17
+    assert len(params) == 19 == sql.count("%s")
     assert params[0] == "q"
     assert params[2] == "HDFC_Bank"
+    assert params[9] == 900
     # search_overlap_count, vector_signal, keyword_signal default to 0, not None
-    assert params[11:14] == (0, 0, 0)
-    assert params[16] == 0.5
+    assert params[12:15] == (0, 0, 0)
+    assert params[17] == 0.5
+    assert params[18] == 0.12
     assert fake_db.commits == 1
 
 
 def test_get_system_stats_with_no_queries_returns_zeros(fake_db: FakeDB) -> None:
-    fake_db.fetchone_results += [(10,), (0,) + (None,) * 17]
+    fake_db.fetchone_results += [(10,), (0,) + (None,) * 22]
     fake_db.fetchall_results.append([("HDFC_Bank", 10)])
 
     stats = Database().get_system_stats()
@@ -90,24 +95,26 @@ def test_get_system_stats_with_no_queries_returns_zeros(fake_db: FakeDB) -> None
     assert stats["total_chunks"] == 10
     assert stats["company_dist"] == [("HDFC_Bank", 10)]
     assert stats["queries_24h"] == 0
-    assert stats["latency"]["avg"] == {"p": 0, "r": 0, "rr": 0, "s": 0, "t": 0}
+    assert stats["latency"]["avg"] == {"p": 0, "r": 0, "rr": 0, "a": 0, "s": 0, "t": 0}
     assert stats["distance"] == {"p50": 0.0, "p95": 0.0}
     assert stats["displacement"] == {"p50": 0.0, "p95": 0.0}
+    assert stats["answerability"] == {"p50": 0.0, "p10": 0.0, "unavailable": 0}
 
 
 def test_get_system_stats_maps_row_columns(fake_db: FakeDB) -> None:
-    row = (5, 10, 20, 30, 40, 100, 11, 21, 31, 41, 104, 0.3, 0.45, 1.5, 2.5, 3.5, 0.2, 0.7)
+    row = (5, 10, 20, 30, 40, 100, 11, 21, 31, 41, 104, 0.3, 0.45, 1.5, 2.5, 3.5, 0.2, 0.7, 15, 25, 0.8, 0.1, 2)
     fake_db.fetchone_results += [(10,), row]
     fake_db.fetchall_results.append([])
 
     stats = Database().get_system_stats()
 
     assert stats["queries_24h"] == 5
-    assert stats["latency"]["avg"] == {"p": 10, "r": 20, "rr": 30, "s": 40, "t": 100}
-    assert stats["latency"]["p95"] == {"p": 11, "r": 21, "rr": 31, "s": 41, "t": 104}
+    assert stats["latency"]["avg"] == {"p": 10, "r": 20, "rr": 30, "a": 15, "s": 40, "t": 100}
+    assert stats["latency"]["p95"] == {"p": 11, "r": 21, "rr": 31, "a": 25, "s": 41, "t": 104}
     assert stats["distance"] == {"p50": 0.3, "p95": 0.45}
     assert stats["retrieval_signal"] == {"overlap": 1.5, "vector_only": 2.5, "keyword_only": 3.5}
     assert stats["displacement"] == {"p50": 0.2, "p95": 0.7}
+    assert stats["answerability"] == {"p50": 0.8, "p10": 0.1, "unavailable": 2}
 
 
 def test_search_hybrid_rrf_builds_or_query_and_params(fake_db: FakeDB) -> None:

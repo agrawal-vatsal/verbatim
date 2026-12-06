@@ -126,10 +126,11 @@ class Database:
             INSERT INTO query_logs
             (question, refined_query, company_filter, fy_filter, quarter_filter,
              top_distance,
-             processing_time_ms, retrieval_time_ms, rerank_time_ms, synthesis_time_ms, response_time_ms,
+             processing_time_ms, retrieval_time_ms, rerank_time_ms, answerable_time_ms,
+             synthesis_time_ms, response_time_ms,
              search_overlap_count, vector_signal, keyword_signal,
-             pre_ce_chunk_ids, post_ce_chunk_ids, reranker_displacement)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+             pre_ce_chunk_ids, post_ce_chunk_ids, reranker_displacement, answerable_probability)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         with self._get_connection() as conn:
             with conn.cursor() as cur:
@@ -144,6 +145,7 @@ class Database:
                         data.get('processing_time_ms'),
                         data.get('retrieval_time_ms'),
                         data.get('rerank_time_ms'),
+                        data.get('answerable_time_ms'),
                         data.get('synthesis_time_ms'),
                         data.get('response_time_ms'),
                         data.get('search_overlap_count', 0),
@@ -152,6 +154,7 @@ class Database:
                         data.get('pre_ce_chunk_ids'),
                         data.get('post_ce_chunk_ids'),
                         data.get('reranker_displacement'),
+                        data.get('answerable_probability'),
                     )
                 )
                 conn.commit()
@@ -193,7 +196,13 @@ class Database:
                         AVG(search_overlap_count), AVG(vector_signal), AVG(keyword_signal),
                         -- Reranker displacement percentiles
                         PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY reranker_displacement),
-                        PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY reranker_displacement)
+                        PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY reranker_displacement),
+                        -- Answerability gate: latency, probability percentiles, runs without a probability
+                        AVG(answerable_time_ms),
+                        PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY answerable_time_ms),
+                        PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY answerable_probability),
+                        PERCENTILE_CONT(0.10) WITHIN GROUP (ORDER BY answerable_probability),
+                        count(*) FILTER (WHERE answerable_probability IS NULL AND answerable_time_ms IS NOT NULL)
                     FROM query_logs
                     WHERE created_at > now() - interval '1 day';
                 """
@@ -203,8 +212,8 @@ class Database:
 
                 stats['queries_24h'] = row[0] or 0
                 stats['latency'] = {
-                    "avg": {"p": row[1] or 0, "r": row[2] or 0, "rr": row[3] or 0, "s": row[4] or 0, "t": row[5] or 0},
-                    "p95": {"p": row[6] or 0, "r": row[7] or 0, "rr": row[8] or 0, "s": row[9] or 0, "t": row[10] or 0}
+                    "avg": {"p": row[1] or 0, "r": row[2] or 0, "rr": row[3] or 0, "a": row[18] or 0, "s": row[4] or 0, "t": row[5] or 0},
+                    "p95": {"p": row[6] or 0, "r": row[7] or 0, "rr": row[8] or 0, "a": row[19] or 0, "s": row[9] or 0, "t": row[10] or 0}
                 }
                 stats['distance'] = {
                     "p50": float(row[11] or 0),
@@ -218,6 +227,11 @@ class Database:
                 stats['displacement'] = {
                     "p50": float(row[16] or 0),
                     "p95": float(row[17] or 0),
+                }
+                stats['answerability'] = {
+                    "p50": float(row[20] or 0),
+                    "p10": float(row[21] or 0),
+                    "unavailable": int(row[22] or 0),
                 }
         return stats
 

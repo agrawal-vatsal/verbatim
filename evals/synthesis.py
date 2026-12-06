@@ -20,7 +20,7 @@ from dotenv import load_dotenv
 from evals import harness
 from evals.harness import CaseResult, finish, load_cases, run_cases
 from verbatim.llm import DECISION_MODEL, probability_true
-from verbatim.synthesizer import Synthesizer, format_context
+from verbatim.synthesizer import SynthesizedAnswer, Synthesizer, format_context
 
 NAME = "synthesis"
 DEFAULT_THRESHOLD = 0.85
@@ -40,7 +40,7 @@ class Citation(NamedTuple):
 
 
 class SynthesizerLike(Protocol):
-    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str: ...
+    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer: ...
 
 
 # (question, context, answer) -> probability that the answer is faithful to the context.
@@ -83,6 +83,11 @@ def parse_citations(answer: str) -> tuple[list[Citation], list[str]]:
             pages = [int(m.group("page"))] + ([int(m.group("page2"))] if m.group("page2") else [])
             citations.extend(Citation(company, fy, quarter, p) for p in pages)
     return citations, malformed
+
+
+def source_citations(sources: list[dict[str, Any]]) -> list[Citation]:
+    """The citations an answer makes: one per source chunk it used."""
+    return [Citation(c["company"], c["fy"], c["quarter"], int(c["page_number"])) for c in sources]
 
 
 def source_key(company: str, fy: str, quarter: str, page: int) -> tuple[str, str, str, int]:
@@ -190,13 +195,16 @@ def evaluate_case(case: dict[str, Any], synthesizer: SynthesizerLike, judge: Jud
     if expect not in EXPECTATIONS:
         raise ValueError(f"unknown expect {expect!r}")
 
-    answer = synthesizer.generate_answer(question, chunks)
-    citations, malformed = parse_citations(answer)
+    result = synthesizer.generate_answer(question, chunks)
+    answer = result["text"]
+    citations = source_citations(result["sources"])
+    inline, inline_malformed = parse_citations(answer)
     ungrounded = ungrounded_numbers(answer, question, chunks)
     refused = is_refusal(answer)
 
     scores: dict[str, float] = {
-        "citations_valid": citations_valid(citations, malformed, chunks),
+        "citations_valid": citations_valid(citations, [], chunks),
+        "text_free_of_citations": 0.0 if inline or inline_malformed else 1.0,
         "numbers_grounded": 0.0 if ungrounded else 1.0,
         "forbidden_absent": forbidden_absent(answer, case.get("forbidden", [])),
     }
@@ -219,7 +227,7 @@ def evaluate_case(case: dict[str, Any], synthesizer: SynthesizerLike, judge: Jud
         "expect": expect,
         "answer": answer,
         "citations": [list(c) for c in citations],
-        "malformed_citations": malformed,
+        "inline_citations": [list(c) for c in inline] + inline_malformed,
         "ungrounded_numbers": ungrounded,
     }
 

@@ -53,22 +53,42 @@ def test_query_processor_parses_fenced_json(monkeypatch: pytest.MonkeyPatch) -> 
     assert processor.QueryProcessor(_StubDB()).process_query("hi") == {"company": None}  # type: ignore[arg-type]
 
 
-def test_synthesizer_formats_context_and_returns_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    model, created = _install_fake_chat(monkeypatch, "Answer [HDFC_Bank, FY26, Q2, Page 14]")
-    chunks = [
-        {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 14, "content": "NIM will improve"},
-        {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q1", "page_number": 3, "content": "CD ratio"},
-    ]
+SYNTH_CHUNKS = [
+    {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 14, "content": "NIM will improve"},
+    {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q1", "page_number": 3, "content": "CD ratio"},
+]
 
-    answer = synthesizer.Synthesizer().generate_answer("NIM outlook?", chunks)
 
-    assert answer == "Answer [HDFC_Bank, FY26, Q2, Page 14]"
-    assert created[0]["temperature"] == 0.2 and created[0]["format"] is None
-    assert created[0]["num_predict"] == 1024
+def test_synthesizer_returns_clean_text_and_the_chunks_it_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = {"answer": " NIM should get better. ", "sources": [2, 2, 1]}
+    model, created = _install_fake_chat(monkeypatch, json.dumps(reply))
+
+    answer = synthesizer.Synthesizer().generate_answer("NIM outlook?", SYNTH_CHUNKS)
+
+    assert answer == synthesizer.SynthesizedAnswer(text="NIM should get better.", sources=[SYNTH_CHUNKS[1], SYNTH_CHUNKS[0]])
+    assert created[0]["temperature"] == 0.2 and created[0]["num_predict"] == 1024
+    assert model.call_kwargs[0]["format"] == synthesizer.answer_schema(2)  # Ollama constrains the reply
     system, user = model.seen[0]
-    assert "Source: [HDFC_Bank, FY26, Q2, Page 14]\nContent: NIM will improve" in system.content
-    assert "Source: [HDFC_Bank, FY26, Q1, Page 3]\nContent: CD ratio" in system.content
+    assert "[1] HDFC_Bank FY26 Q2, page 14\nNIM will improve" in system.content
+    assert "[2] HDFC_Bank FY26 Q1, page 3\nCD ratio" in system.content
     assert user.content == "Question: NIM outlook?"
+
+
+def test_synthesizer_with_no_chunks_refuses_without_calling_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    model, _ = _install_fake_chat(monkeypatch, "unused")
+    refusal = synthesizer.SynthesizedAnswer(text=synthesizer.REFUSAL_TEXT, sources=[])
+    assert synthesizer.Synthesizer().generate_answer("q", []) == refusal
+    assert model.seen == []
+
+
+def test_answer_schema_only_allows_numbers_of_given_chunks() -> None:
+    schema = synthesizer.answer_schema(3)
+    assert schema["required"] == ["answer", "sources"]
+    assert schema["properties"]["sources"]["items"]["enum"] == [1, 2, 3]
+
+
+def test_resolve_sources_drops_repeats_and_numbers_out_of_range() -> None:
+    assert synthesizer.resolve_sources([2, 0, 9, 2, True, "1", 1], SYNTH_CHUNKS) == [SYNTH_CHUNKS[1], SYNTH_CHUNKS[0]]
 
 
 def test_synthesizer_answerable_probability_asks_the_decision_model_with_the_real_question_file(
@@ -83,7 +103,7 @@ def test_synthesizer_answerable_probability_asks_the_decision_model_with_the_rea
     (request,) = decision_model.requests
     assert request["state"] == {
         "question": "NIM outlook?",
-        "transcript_chunks": "Source: [HDFC_Bank, FY26, Q2, Page 14]\nContent: NIM will improve",
+        "transcript_chunks": "[1] HDFC_Bank FY26 Q2, page 14\nNIM will improve",
     }
     assert request["questions"]["q"] == json.loads(open("prompts/answerability.json").read())
     assert request["questions"]["q"]["type"] == "noul"

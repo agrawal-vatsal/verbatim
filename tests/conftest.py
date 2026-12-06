@@ -4,7 +4,7 @@ import runpy
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import dotenv
 import psycopg
@@ -12,6 +12,9 @@ import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from ollama import SystemOneResponse
 from pydantic import Field
+
+if TYPE_CHECKING:
+    from verbatim.synthesizer import SynthesizedAnswer
 
 # Never let tests read the developer's real .env (real keys, real DATABASE_URL).
 # This runs before any project module is imported, so their `from dotenv import load_dotenv` gets the no-op.
@@ -110,12 +113,14 @@ def fake_db(monkeypatch: pytest.MonkeyPatch) -> FakeDB:
 # --- Fake chat model ------------------------------------------------------------
 
 class RecordingChatModel(FakeListChatModel):
-    """FakeListChatModel that also records the messages it was sent."""
+    """FakeListChatModel that also records the messages it was sent and the call options (e.g. a bound `format`)."""
 
     seen: list[Any] = Field(default_factory=list)
+    call_kwargs: list[dict[str, Any]] = Field(default_factory=list)
 
     def _call(self, *args: Any, **kwargs: Any) -> str:
         self.seen.append(args[0])
+        self.call_kwargs.append({k: v for k, v in kwargs.items() if k != "run_manager"})
         return super()._call(*args, **kwargs)
 
 
@@ -173,3 +178,17 @@ def run_main(module: str) -> dict[str, Any]:
 def in_tmp_dir(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     monkeypatch.chdir(tmp_path)
     yield tmp_path
+
+
+# --- Structured answers -----------------------------------------------------------
+
+def cited(answer: str) -> "SynthesizedAnswer":
+    """Write a test answer with inline citations; get the synthesizer's shape: clean text plus source chunks."""
+    import re
+
+    from evals.synthesis import parse_citations
+    from verbatim.synthesizer import SynthesizedAnswer  # noqa: F811 - runtime import; conftest loads before project modules
+
+    citations, _ = parse_citations(answer)
+    sources = [{"company": c.company, "fy": c.fy, "quarter": c.quarter, "page_number": c.page} for c in citations]
+    return SynthesizedAnswer(text=re.sub(r"\s*\[[^\[\]]*FY\d{2}[^\[\]]*\]", "", answer).strip(), sources=sources)

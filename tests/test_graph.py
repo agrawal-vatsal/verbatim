@@ -5,7 +5,7 @@ import pytest
 
 from verbatim.graph import PipelineGraph, PipelineState, _extracted, build_pipeline_graph, gate_passes, run_graph
 from verbatim.reranker import RerankerResult
-from verbatim.synthesizer import REFUSAL_TEXT
+from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 EXTRACTED: dict[str, Any] = {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "search_query": "NIM guidance"}
 CANDIDATES: list[dict[str, Any]] = [{"id": "a", "content": "x"}, {"id": "b", "content": "y"}]
@@ -41,9 +41,9 @@ class Stages:
         self.calls.append(("check_answerable", (question, chunks)))
         return self.answerable
 
-    def synthesize(self, question: str, chunks: list[dict[str, Any]]) -> str:
+    def synthesize(self, question: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer:
         self.calls.append(("synthesize", (question, chunks)))
-        return "answer"
+        return SynthesizedAnswer(text="answer", sources=chunks[:1])
 
     def log(self, *args: Any) -> None:
         self.calls.append(("log", args))
@@ -76,6 +76,7 @@ def test_full_run_calls_every_stage_in_order_with_the_right_inputs() -> None:
     assert calls["log"] == ("What about NIM?", EXTRACTED, [CANDIDATES[1]], ["a", "b"], ["b"], 0.5, 0.9)
 
     assert state["answer"] == "answer"
+    assert state["sources"] == [CANDIDATES[1]]  # the chunks the answer used, kept apart from its text
     assert state["answerable_probability"] == 0.9
     assert state["extracted"] == EXTRACTED
     assert state["candidates"] == CANDIDATES
@@ -109,6 +110,7 @@ def test_unanswerable_chunks_refuse_without_synthesizing_and_still_log() -> None
 
     assert stages.order == ["extract", "retrieve", "rerank", "check_answerable", "log"]
     assert state["answer"] == REFUSAL_TEXT
+    assert state["sources"] == []
     assert dict(stages.calls)["log"][-1] == 0.1
 
 

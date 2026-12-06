@@ -7,9 +7,10 @@ import pytest
 
 from evals import pipeline
 from evals.harness import load_cases
-from tests.conftest import run_main
+from evals.synthesis import parse_citations
+from tests.conftest import cited, run_main
 from verbatim.reranker import RerankerResult
-from verbatim.synthesizer import REFUSAL_TEXT
+from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 H = "HDFC_Bank"
 SCOPE: dict[str, Any] = {"company": H, "fy": "FY26", "quarter": "Q2"}
@@ -52,9 +53,9 @@ class FakeManager:
         self.calls.append("check_answerable")
         return self.answerable
 
-    def _synthesize(self, user_input: str, chunks: list[dict[str, Any]]) -> str:
+    def _synthesize(self, user_input: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer:
         self.calls.append("synthesize")
-        return self.answer
+        return cited(self.answer)
 
 
 def _case(**overrides: Any) -> dict[str, Any]:
@@ -95,10 +96,13 @@ def test_chunks_in_scope_checks_only_non_null_fields() -> None:
 
 
 def test_citations_in_scope() -> None:
-    assert pipeline.citations_in_scope(f"x {_cite(1)} y [HDFC Bank, FY26, Q2, Page 2]", SCOPE) == 1.0
-    assert pipeline.citations_in_scope(f"x {_cite(1, quarter='Q1')}", SCOPE) == 0.0
-    assert pipeline.citations_in_scope("x [ICICI_Bank, FY26, Q2, Page 1]", SCOPE) == 0.0
-    assert pipeline.citations_in_scope("no citations", SCOPE) == 1.0
+    def scoped(text: str) -> float:
+        return pipeline.citations_in_scope(parse_citations(text)[0], SCOPE)
+
+    assert scoped(f"x {_cite(1)} y [HDFC Bank, FY26, Q2, Page 2]") == 1.0
+    assert scoped(f"x {_cite(1, quarter='Q1')}") == 0.0
+    assert scoped("x [ICICI_Bank, FY26, Q2, Page 1]") == 0.0
+    assert scoped("no citations") == 1.0
 
 
 # --- evaluate_case -----------------------------------------------------------------------
@@ -208,8 +212,8 @@ class ChatDeps:
     def answerable_probability(self, question: str, chunks: list[dict[str, Any]]) -> float:
         return 0.9
 
-    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str:
-        return f"Stable margins {_cite(chunks[0]['page_number'])}."
+    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer:
+        return cited(f"Stable margins {_cite(chunks[0]['page_number'])}.")
 
 
 @pytest.fixture

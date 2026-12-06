@@ -19,7 +19,7 @@ from typing import Any, Literal, TypedDict, cast
 import langchain_core  # noqa: F401
 
 from verbatim.reranker import RerankerResult
-from verbatim.synthesizer import REFUSAL_TEXT
+from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 with warnings.catch_warnings():
     # langgraph's checkpoint serializer triggers a LangChain pending-deprecation warning on
@@ -39,6 +39,8 @@ class PipelineState(TypedDict, total=False):
     # None when the decision model was unavailable; the gate then lets synthesis run.
     answerable_probability: float | None
     answer: str
+    # The chunks the answer used; empty for a refusal.
+    sources: list[dict[str, Any]]
     # Set when the pipeline ends early; absent on a full run.
     stopped_at: StopStage
 
@@ -47,7 +49,7 @@ ExtractFn = Callable[[str], dict[str, Any] | None]
 RetrieveFn = Callable[[dict[str, Any]], list[dict[str, Any]]]
 RerankFn = Callable[[str, list[dict[str, Any]]], RerankerResult]
 AnswerableFn = Callable[[str, list[dict[str, Any]]], float | None]
-SynthesizeFn = Callable[[str, list[dict[str, Any]]], str]
+SynthesizeFn = Callable[[str, list[dict[str, Any]]], SynthesizedAnswer]
 LogFn = Callable[[str, dict[str, Any], list[dict[str, Any]], list[str], list[str], float, float | None], None]
 PipelineGraph = CompiledStateGraph[PipelineState, None, PipelineState, PipelineState]
 
@@ -86,10 +88,11 @@ def build_pipeline_graph(
         return {"answerable_probability": check_answerable(state["question"], state["rerank"]["chunks"])}
 
     def synthesize_node(state: PipelineState) -> PipelineState:
-        return {"answer": synthesize(state["question"], state["rerank"]["chunks"])}
+        result = synthesize(state["question"], state["rerank"]["chunks"])
+        return {"answer": result["text"], "sources": result["sources"]}
 
     def refuse_node(state: PipelineState) -> PipelineState:
-        return {"answer": REFUSAL_TEXT}
+        return {"answer": REFUSAL_TEXT, "sources": []}
 
     def log_node(state: PipelineState) -> PipelineState:
         result = state["rerank"]

@@ -14,17 +14,19 @@ from typing import Any, Protocol
 from evals import harness
 from evals.harness import CaseResult, finish, load_cases, require_env, run_cases
 from evals.synthesis import (
+    Citation,
     citation_key,
     citations_valid,
     is_refusal,
     keyword_recall,
     normalize_company,
     parse_citations,
+    source_citations,
 )
 from verbatim.db import Database
 from verbatim.graph import gate_passes
 from verbatim.reranker import RerankerResult
-from verbatim.synthesizer import REFUSAL_TEXT
+from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 NAME = "pipeline"
 DEFAULT_THRESHOLD = 0.8
@@ -47,7 +49,7 @@ class ManagerLike(Protocol):
 
     def _check_answerable(self, user_input: str, chunks: list[dict[str, Any]]) -> float | None: ...
 
-    def _synthesize(self, user_input: str, chunks: list[dict[str, Any]]) -> str: ...
+    def _synthesize(self, user_input: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer: ...
 
 
 # --- Graders -----------------------------------------------------------------------
@@ -91,9 +93,8 @@ def chunks_in_scope(chunks: list[dict[str, Any]], expected: dict[str, Any]) -> f
     return 1.0 if ok else 0.0
 
 
-def citations_in_scope(answer: str, expected: dict[str, Any]) -> float:
+def citations_in_scope(citations: list[Citation], expected: dict[str, Any]) -> float:
     filters = _scope_filters(expected)
-    citations, _ = parse_citations(answer)
     for c in citations:
         company, fy, quarter, _page = citation_key(c)
         actual = {"company": company, "fy": fy, "quarter": quarter}
@@ -133,8 +134,10 @@ def evaluate_case(case: dict[str, Any], manager: ManagerLike) -> CaseResult:
             chunks = reranked["chunks"]
             probability = manager._check_answerable(question, chunks)
             gated = not gate_passes(probability, manager.ANSWERABLE_THRESHOLD)
-            answer = REFUSAL_TEXT if gated else manager._synthesize(question, chunks)
-            citations, malformed = parse_citations(answer)
+            result = SynthesizedAnswer(text=REFUSAL_TEXT, sources=[]) if gated else manager._synthesize(question, chunks)
+            answer = result["text"]
+            citations = source_citations(result["sources"])
+            inline, inline_malformed = parse_citations(answer)
             details.update({
                 "final_sources": [[c["company"], c["fy"], c["quarter"], c["page_number"]] for c in chunks],
                 "displacement": reranked["displacement_score"],
@@ -142,12 +145,13 @@ def evaluate_case(case: dict[str, Any], manager: ManagerLike) -> CaseResult:
                 "gated": gated,
                 "answer": answer,
                 "citations": [list(c) for c in citations],
-                "malformed_citations": malformed,
+                "inline_citations": [list(c) for c in inline] + inline_malformed,
             })
             scores["scope_respected_candidates"] = chunks_in_scope(candidates, expected_scope)
             scores["scope_respected_chunks"] = chunks_in_scope(chunks, expected_scope)
-            scores["scope_respected_citations"] = citations_in_scope(answer, expected_scope)
-            scores["citations_valid"] = citations_valid(citations, malformed, chunks)
+            scores["scope_respected_citations"] = citations_in_scope(citations, expected_scope)
+            scores["citations_valid"] = citations_valid(citations, [], chunks)
+            scores["text_free_of_citations"] = 0.0 if inline or inline_malformed else 1.0
             scores["answer_nonempty"] = 1.0 if answer.strip() else 0.0
             if case.get("expect_not_found"):
                 scores["refusal_correct"] = 1.0 if is_refusal(answer) else 0.0

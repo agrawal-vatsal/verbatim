@@ -7,12 +7,12 @@ import pytest
 from scripts import chat
 from tests.conftest import run_main
 from verbatim.reranker import RerankerResult
-from verbatim.synthesizer import REFUSAL_TEXT
+from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 CANDIDATES: list[dict[str, Any]] = [
-    {"id": "a", "content": "both", "rrf_score": 0.033, "found_by_vector": True, "found_by_keyword": True},
-    {"id": "b", "content": "vec", "rrf_score": 0.020, "found_by_vector": True, "found_by_keyword": False},
-    {"id": "c", "content": "kw", "rrf_score": 0.010, "found_by_vector": False, "found_by_keyword": True},
+    {"id": "a", "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 4, "content": "both", "rrf_score": 0.033, "found_by_vector": True, "found_by_keyword": True},
+    {"id": "b", "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 7, "content": "vec", "rrf_score": 0.020, "found_by_vector": True, "found_by_keyword": False},
+    {"id": "c", "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 9, "content": "kw", "rrf_score": 0.010, "found_by_vector": False, "found_by_keyword": True},
 ]
 EXTRACTED: dict[str, Any] = {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "search_query": "NIM guidance"}
 
@@ -24,6 +24,7 @@ class Fakes:
     log_error: Exception | None = None
     answerable: float = 0.9
     answerable_error: Exception | None = None
+    synth_errors: list[Exception] = field(default_factory=list)
     search_calls: list[dict[str, Any]] = field(default_factory=list)
     logged: list[dict[str, Any]] = field(default_factory=list)
     synth_calls: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
@@ -62,9 +63,11 @@ class Fakes:
             raise self.answerable_error
         return self.answerable
 
-    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str:
+    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer:
         self.synth_calls.append((question, chunks))
-        return "the answer"
+        if self.synth_errors:
+            raise self.synth_errors.pop(0)
+        return SynthesizedAnswer(text="the answer", sources=chunks)
 
     # embed_query
     def embed_query(self, text: str) -> list[float]:
@@ -177,6 +180,24 @@ def test_run_pipeline_happy_path(fakes: Fakes, capsys: pytest.CaptureFixture[str
     assert "VERBATIM RESPONSE" in out
     assert "Context: HDFC_Bank | FY26" in out
     assert "the answer" in out
+    assert "the answer\n\nSources: HDFC Bank FY26 Q2 (p. 7, 9)" in out  # citations stay out of the text
+
+
+def test_refusal_prints_no_sources(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
+    fakes.answerable = 0.01
+    chat.ChatManager().run_pipeline("What about dividends?")
+    out = capsys.readouterr().out
+    assert REFUSAL_TEXT in out and "Sources:" not in out
+
+
+def test_format_sources_groups_pages_per_transcript() -> None:
+    chunks = [
+        {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 7},
+        {"company": "HDFC_Bank", "fy": "FY25", "quarter": "Q4", "page_number": 3},
+        {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 6},
+        {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 7},
+    ]
+    assert chat.format_sources(chunks) == "HDFC Bank FY26 Q2 (p. 6, 7); HDFC Bank FY25 Q4 (p. 3)"
 
 
 def test_run_pipeline_stops_when_extraction_fails(fakes: Fakes) -> None:
@@ -282,3 +303,15 @@ def test_main_loop_answers_until_terminated(
     monkeypatch.setattr("builtins.input", _scripted_input(["", "   ", "What about NIM?", terminator]))
     run_main("scripts.chat")
     assert [q for q, _ in main_fakes.synth_calls] == ["What about NIM?"]
+
+
+def test_main_loop_survives_a_failed_question(
+    main_fakes: Fakes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main_fakes.synth_errors = [ValueError("bad JSON from model")]
+    monkeypatch.setattr("builtins.input", _scripted_input(["first?", "second?", "exit"]))
+    run_main("scripts.chat")
+    out = capsys.readouterr().out
+    assert "Couldn't answer that: ValueError: bad JSON from model" in out
+    assert [q for q, _ in main_fakes.synth_calls] == ["first?", "second?"]
+    assert "the answer" in out

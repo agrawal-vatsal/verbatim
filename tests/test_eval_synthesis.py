@@ -7,9 +7,9 @@ import pytest
 from evals import synthesis
 from evals.harness import load_cases
 from evals.synthesis import Citation
-from tests.conftest import FakeDecisionModel, RecordingChatModel
+from tests.conftest import FakeDecisionModel, RecordingChatModel, cited
 from verbatim.llm import DECISION_MODEL
-from verbatim.synthesizer import REFUSAL_TEXT, format_context
+from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 NIM_CHUNK: dict[str, Any] = {
     "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 14,
@@ -24,11 +24,11 @@ DEP_CITE = "[HDFC_Bank, FY26, Q2, Page 6]"
 
 
 class FixedSynth:
-    def __init__(self, answer: str) -> None:
-        self.answer = answer
+    def __init__(self, answer: str | SynthesizedAnswer) -> None:
+        self.answer = cited(answer) if isinstance(answer, str) else answer
         self.calls: list[tuple[str, list[dict[str, Any]]]] = []
 
-    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str:
+    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer:
         self.calls.append((question, chunks))
         return self.answer
 
@@ -129,12 +129,11 @@ def test_keyword_recall_and_forbidden() -> None:
     assert synthesis.forbidden_absent("Stable margins", ["buy"]) == 1.0
 
 
-def test_source_label_is_a_citation_the_grader_accepts() -> None:
-    # The model copies the chunk label into its answer, so the label must parse as a valid citation.
-    label = format_context([NIM_CHUNK]).splitlines()[0].removeprefix("Source: ")
-    citations, malformed = synthesis.parse_citations(label)
-    assert label == "[HDFC_Bank, FY26, Q2, Page 14]"
-    assert len(citations) == 1 and malformed == []
+def test_citations_left_in_the_answer_text_fail() -> None:
+    leaky = SynthesizedAnswer(text=f"The core NIM was 3.27% {NIM_CITE}.", sources=[NIM_CHUNK])
+    result = synthesis.evaluate_case(_case(), FixedSynth(leaky))
+    assert not result.passed and result.scores["text_free_of_citations"] == 0.0
+    assert result.details["inline_citations"] == [["HDFC_Bank", "FY26", "Q2", 14]]
 
 
 # --- evaluate_case ------------------------------------------------------------------------
@@ -144,8 +143,8 @@ def test_good_answer_passes() -> None:
     result = synthesis.evaluate_case(_case(), synth)
     assert result.passed, result.scores
     assert result.scores == {
-        "citations_valid": 1.0, "numbers_grounded": 1.0, "forbidden_absent": 1.0, "citation_present": 1.0,
-        "required_sources_cited": 1.0, "keyword_recall": 1.0, "refusal_correct": 1.0,
+        "citations_valid": 1.0, "text_free_of_citations": 1.0, "numbers_grounded": 1.0, "forbidden_absent": 1.0,
+        "citation_present": 1.0, "required_sources_cited": 1.0, "keyword_recall": 1.0, "refusal_correct": 1.0,
     }
     assert synth.calls == [("What was the NIM in Q2 FY26?", [NIM_CHUNK, DEPOSIT_CHUNK])]
     assert result.details["citations"] == [["HDFC_Bank", "FY26", "Q2", 14]]
@@ -207,15 +206,16 @@ def test_unknown_expectation_raises() -> None:
 
 
 def test_evaluate_case_with_real_synthesizer_and_fake_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = RecordingChatModel(responses=[f"The core NIM was 3.27% {NIM_CITE}."])
+    model = RecordingChatModel(responses=[json.dumps({"answer": "The core NIM was 3.27%.", "sources": [1]})])
     monkeypatch.setattr("verbatim.llm.ChatOllama", lambda **_: model)
     from verbatim.synthesizer import Synthesizer
 
     result = synthesis.evaluate_case(_case(), Synthesizer())
 
-    assert result.passed
+    assert result.passed, result.scores
+    assert result.details["citations"] == [["HDFC_Bank", "FY26", "Q2", 14]]
     system, user = model.seen[0]
-    assert "Source: [HDFC_Bank, FY26, Q2, Page 14]" in system.content
+    assert "[1] HDFC_Bank FY26 Q2, page 14" in system.content
     assert REFUSAL_TEXT in system.content  # graders and prompt agree on the fallback sentence
     assert user.content == "Question: What was the NIM in Q2 FY26?"
 

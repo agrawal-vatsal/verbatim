@@ -10,7 +10,7 @@ from verbatim.graph import PipelineState, build_pipeline_graph, run_graph
 from verbatim.llm import embed_query
 from verbatim.processor import QueryProcessor
 from verbatim.reranker import LLMReranker, RerankerResult
-from verbatim.synthesizer import Synthesizer
+from verbatim.synthesizer import SynthesizedAnswer, Synthesizer
 
 # Load DATABASE_URL and OLLAMA_* settings from .env
 load_dotenv()
@@ -35,6 +35,17 @@ def track_latency(func: F) -> F:
         return result
 
     return cast(F, wrapper)
+
+
+def format_sources(chunks: List[Dict[str, Any]]) -> str:
+    """One entry per transcript, e.g. "HDFC Bank FY26 Q2 (p. 6, 7)"."""
+    pages: Dict[tuple[str, str, str], List[int]] = {}
+    for c in chunks:
+        pages.setdefault((c["company"], c["fy"], c["quarter"]), []).append(int(c["page_number"]))
+    return "; ".join(
+        f"{company.replace('_', ' ')} {fy} {quarter} (p. {', '.join(map(str, sorted(set(p))))})"
+        for (company, fy, quarter), p in pages.items()
+    )
 
 
 class ChatManager:
@@ -138,7 +149,7 @@ class ChatManager:
             return None
 
     @track_latency
-    def _synthesize(self, user_input: str, chunks: List[Dict[str, Any]]) -> str:
+    def _synthesize(self, user_input: str, chunks: List[Dict[str, Any]]) -> SynthesizedAnswer:
         """Phase 4: Final Synthesis."""
         return self.synthesizer.generate_answer(user_input, chunks)
 
@@ -184,7 +195,7 @@ class ChatManager:
         except Exception as e:
             print(f"⚠️ Telemetry logging failed: {e}")
 
-    def _display_result(self, answer: str, extracted: Dict[str, Any]) -> None:
+    def _display_result(self, answer: str, extracted: Dict[str, Any], sources: List[Dict[str, Any]]) -> None:
         """Phase 5: UI Output."""
         company: str = cast(str, extracted.get('company', 'Unknown'))
         fy: str = cast(str, extracted.get('fy', 'All Time'))
@@ -193,6 +204,8 @@ class ChatManager:
         print(f"Context: {company} | {fy}")
         print("-" * 50)
         print(answer)
+        if sources:
+            print(f"\nSources: {format_sources(sources)}")
         print(f"{'=' * 50}\n")
 
     def run_pipeline(self, user_input: str) -> PipelineState:
@@ -205,7 +218,7 @@ class ChatManager:
             print("⚠️ No relevant data found.")
         extracted = state.get("extracted")
         if "answer" in state and extracted is not None:
-            self._display_result(state["answer"], extracted)
+            self._display_result(state["answer"], extracted, state.get("sources", []))
         return state
 
 
@@ -220,3 +233,6 @@ if __name__ == "__main__":
                 manager.run_pipeline(prompt)
         except (KeyboardInterrupt, EOFError):
             break
+        except Exception as e:
+            # One failed question (e.g. a malformed model reply) shouldn't end the session.
+            print(f"❌ Couldn't answer that: {type(e).__name__}: {e}")

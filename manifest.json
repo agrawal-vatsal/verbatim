@@ -4,25 +4,49 @@
       "company": "HDFC_Bank",
       "fy": "FY25",
       "quarter": "Q3",
-      "url": "https://www.hdfcbank.com/content/dam/hdfcbankpws/in/en/pdf/financial-results/2024-2025/quarter-3/Earnings-Call-Transcript-Q3FY25.pdf"
+      "url": "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdf/financial-results/2024-2025/quarter-3/Earnings-Call-Transcript-Q3FY25.pdf"
     },
     {
       "company": "HDFC_Bank",
       "fy": "FY25",
       "quarter": "Q4",
-      "url": "https://www.hdfcbank.com/content/dam/hdfcbankpws/in/en/pdf/financial-results/2024-2025/quarter-4/Earnings-Call-Transcript-Q4FY25.pdf"
+      "url": "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdf/financial-results/2024-2025/quarter-4/earnings-call-transcript-q4fy25.pdf"
     },
     {
       "company": "HDFC_Bank",
       "fy": "FY26",
       "quarter": "Q1",
-      "url": "https://www.hdfcbank.com/content/dam/hdfcbankpws/in/en/pdf/financial-results/2025-2026/quarter-1/Earnings-Call-Transcript-Q1FY26.pdf"
+      "url": "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdf/about-us/financial-results/2025-2026/quarter-1/earnings-call-transcript-q1fy26.pdf"
     },
     {
       "company": "HDFC_Bank",
       "fy": "FY26",
       "quarter": "Q2",
-      "url": "https://www.hdfcbank.com/content/dam/hdfcbankpws/in/en/pdf/financial-results/2025-2026/quarter-2/Earnings-Call-Transcript-Q2FY26.pdf"
+      "url": "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdf/about-us/financial-results/2025-2026/quarter-2/earnings-call-transcript-q2fy26.pdf"
+    },
+    {
+      "company": "HDFC_Bank",
+      "fy": "FY26",
+      "quarter": "Q3",
+      "url": "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdf/about-us/financial-results/2025-2026/quarter-3/HDFCB_Q3FY26_Transcript_Final.pdf"
+    },
+    {
+      "company": "HDFC_Bank",
+      "fy": "FY26",
+      "quarter": "Q4",
+      "url": "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdf/about-us/financial-results/2025-2026/quarter-4/HDFCBank-Analyst-Apr18-2026-vF.pdf"
+    },
+    {
+      "company": "HDFC_Bank",
+      "fy": "FY27",
+      "quarter": "Q1",
+      "url": "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdf/about-us/financial-results/2026-2027/quarter-1/hdfc-bank-earnings-jul18-2026.pdf"
+    },
+    {
+      "company": "HDFC_Bank",
+      "fy": "FY27",
+      "quarter": "Q2",
+      "url": "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdf/about-us/financial-results/2026-2027/quarter-2/HDFCB-Transcript-Oct17-2026-vF.pdf"
     }
   ]
 }

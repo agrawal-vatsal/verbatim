@@ -8,6 +8,7 @@ from evals import synthesis
 from evals.harness import load_cases
 from evals.synthesis import Citation
 from tests.conftest import RecordingChatModel
+from verbatim.synthesizer import format_context
 
 NIM_CHUNK: dict[str, Any] = {
     "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 14,
@@ -127,10 +128,12 @@ def test_keyword_recall_and_forbidden() -> None:
     assert synthesis.forbidden_absent("Stable margins", ["buy"]) == 1.0
 
 
-def test_format_context_matches_synthesizer_layout() -> None:
-    assert synthesis.format_context([NIM_CHUNK]) == (
-        "Source: HDFC_Bank | FY26 Q2 | Page 14\nContent: " + NIM_CHUNK["content"]
-    )
+def test_source_label_is_a_citation_the_grader_accepts() -> None:
+    # The model copies the chunk label into its answer, so the label must parse as a valid citation.
+    label = format_context([NIM_CHUNK]).splitlines()[0].removeprefix("Source: ")
+    citations, malformed = synthesis.parse_citations(label)
+    assert label == "[HDFC_Bank, FY26, Q2, Page 14]"
+    assert len(citations) == 1 and malformed == []
 
 
 # --- evaluate_case ------------------------------------------------------------------------
@@ -211,7 +214,7 @@ def test_evaluate_case_with_real_synthesizer_and_fake_model(monkeypatch: pytest.
 
     assert result.passed
     system, user = model.seen[0]
-    assert "Source: HDFC_Bank | FY26 Q2 | Page 14" in system.content
+    assert "Source: [HDFC_Bank, FY26, Q2, Page 14]" in system.content
     assert synthesis.REFUSAL_TEXT in system.content  # graders and prompt agree on the fallback sentence
     assert user.content == "Question: What was the NIM in Q2 FY26?"
 

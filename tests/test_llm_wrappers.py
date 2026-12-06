@@ -66,8 +66,8 @@ def test_synthesizer_formats_context_and_returns_text(monkeypatch: pytest.Monkey
     assert created[0]["temperature"] == 0.2 and created[0]["format"] is None
     assert created[0]["num_predict"] == 1024
     system, user = model.seen[0]
-    assert "Source: HDFC_Bank | FY26 Q2 | Page 14\nContent: NIM will improve" in system.content
-    assert "Source: HDFC_Bank | FY26 Q1 | Page 3\nContent: CD ratio" in system.content
+    assert "Source: [HDFC_Bank, FY26, Q2, Page 14]\nContent: NIM will improve" in system.content
+    assert "Source: [HDFC_Bank, FY26, Q1, Page 3]\nContent: CD ratio" in system.content
     assert user.content == "Question: NIM outlook?"
 
 

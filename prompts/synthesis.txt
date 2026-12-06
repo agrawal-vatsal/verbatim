@@ -13,5 +13,5 @@ STRICT RULES — NEVER VIOLATE:
 - If the chunks do not contain enough information to answer the question, respond with: "The provided transcripts do not contain sufficient information to answer this question."
 
 CITATION RULES:
-- Every sentence that states a fact must end with a citation in the format [Company, FY, Quarter, Page].
+- Every sentence that states a fact must end with a citation in the format [Company, FY, Quarter, Page]. Copy it exactly from the Source line of the chunk you used, e.g. [HDFC_Bank, FY26, Q2, Page 14].
 - If two chunks support the same point, cite both.

@@ -20,7 +20,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from evals import harness
 from evals.harness import CaseResult, finish, load_cases, run_cases
 from verbatim.llm import chat_model
-from verbatim.synthesizer import Synthesizer
+from verbatim.synthesizer import Synthesizer, format_context
 
 NAME = "synthesis"
 DEFAULT_THRESHOLD = 0.85
@@ -169,14 +169,6 @@ def keyword_recall(answer: str, keywords: list[str]) -> float:
 def forbidden_absent(answer: str, forbidden: list[str]) -> float:
     lowered = answer.lower()
     return 0.0 if any(f.lower() in lowered for f in forbidden) else 1.0
-
-
-def format_context(chunks: list[dict[str, Any]]) -> str:
-    """Same layout Synthesizer uses, so the judge sees what the model saw."""
-    return "\n\n".join(
-        f"Source: {c['company']} | {c['fy']} {c['quarter']} | Page {c['page_number']}\nContent: {c['content']}"
-        for c in chunks
-    )
 
 
 # --- Optional LLM judge ---------------------------------------------------------------

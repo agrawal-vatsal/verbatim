@@ -24,7 +24,7 @@ class Fakes:
     search_calls: list[dict[str, Any]] = field(default_factory=list)
     logged: list[dict[str, Any]] = field(default_factory=list)
     synth_calls: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
-    embedded: list[list[str]] = field(default_factory=list)
+    embedded: list[str] = field(default_factory=list)
 
     # Database
     def get_unique_companies(self) -> list[str]:
@@ -58,16 +58,16 @@ class Fakes:
         self.synth_calls.append((question, chunks))
         return "the answer"
 
-    # get_embeddings
-    def get_embeddings(self, texts: list[str]) -> list[list[float]]:
-        self.embedded.append(texts)
-        return [[0.1, 0.2]]
+    # embed_query
+    def embed_query(self, text: str) -> list[float]:
+        self.embedded.append(text)
+        return [0.1, 0.2]
 
 
 def _patch(monkeypatch: pytest.MonkeyPatch, fakes: Fakes, prefix: dict[str, str]) -> None:
     for name, target in prefix.items():
-        if name == "get_embeddings":
-            monkeypatch.setattr(target, fakes.get_embeddings)
+        if name == "embed_query":
+            monkeypatch.setattr(target, fakes.embed_query)
         else:
             monkeypatch.setattr(target, lambda *_a, **_k: fakes)
 
@@ -80,7 +80,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
         "QueryProcessor": "scripts.chat.QueryProcessor",
         "LLMReranker": "scripts.chat.LLMReranker",
         "Synthesizer": "scripts.chat.Synthesizer",
-        "get_embeddings": "scripts.chat.get_embeddings",
+        "embed_query": "scripts.chat.embed_query",
     })
     return f
 
@@ -127,7 +127,7 @@ def test_retrieve_embeds_search_query_and_counts_signals(fakes: Fakes) -> None:
     result = manager._retrieve(EXTRACTED)
 
     assert result == CANDIDATES
-    assert fakes.embedded == [["NIM guidance"]]
+    assert fakes.embedded == ["NIM guidance"]
     call = fakes.search_calls[0]
     assert call["query_text"] == "NIM guidance"
     assert call["query_embedding"] == [0.1, 0.2]
@@ -236,7 +236,7 @@ def main_fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
         "QueryProcessor": "verbatim.processor.QueryProcessor",
         "LLMReranker": "verbatim.reranker.LLMReranker",
         "Synthesizer": "verbatim.synthesizer.Synthesizer",
-        "get_embeddings": "scripts.ingest_data.get_embeddings",
+        "embed_query": "verbatim.llm.embed_query",
     })
     return f
 

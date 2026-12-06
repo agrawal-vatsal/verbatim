@@ -191,7 +191,7 @@ def chat_deps(monkeypatch: pytest.MonkeyPatch) -> ChatDeps:
     deps = ChatDeps()
     for name in ("Database", "QueryProcessor", "LLMReranker", "Synthesizer"):
         monkeypatch.setattr(f"scripts.chat.{name}", lambda *_a, _d=deps, **_k: _d)
-    monkeypatch.setattr("scripts.chat.get_embeddings", lambda texts: [[0.1] for _ in texts])
+    monkeypatch.setattr("scripts.chat.embed_query", lambda text: [0.1])
     monkeypatch.setattr(pipeline, "Database", lambda: deps)
     return deps
 
@@ -234,10 +234,9 @@ def test_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
     assert pipeline.preflight() is None
 
 
-@pytest.mark.parametrize("missing", ["DATABASE_URL", "OPENAI_API_KEY", "GEMINI_API_KEY"])
-def test_main_requires_env(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
-    monkeypatch.delenv(missing)
-    with pytest.raises(SystemExit, match=missing):
+def test_main_requires_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL")
+    with pytest.raises(SystemExit, match="DATABASE_URL"):
         pipeline.main([])
 
 

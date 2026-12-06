@@ -1,10 +1,11 @@
 import json
-import os
 from pathlib import Path
 from typing import Any, Dict, List, TypedDict
 
-from google import genai
-from google.genai import types
+from verbatim.llm import chat_model
+
+# Constrains Ollama's output to the bare index list the prompt asks for.
+RANKING_SCHEMA = {"type": "array", "items": {"type": "integer"}}
 
 
 def _weighted_displacement(positions: List[int], n: int, k: int) -> float:
@@ -41,9 +42,8 @@ class RerankerResult(TypedDict):
 
 
 class LLMReranker:
-    def __init__(self, model_name: str = "gemini-2.5-flash-lite") -> None:
-        self.client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-        self.model_name = model_name
+    def __init__(self) -> None:
+        self.llm = chat_model(temperature=0, format=RANKING_SCHEMA)
         self.prompt_template = Path("prompts/reranking.txt").read_text()
 
     def rerank(self, query: str, chunks: List[Dict[str, Any]], top_n: int = 5) -> RerankerResult:
@@ -75,14 +75,10 @@ class LLMReranker:
         prompt = self.prompt_template.format(query=query, chunks=items)
 
         try:
-            response = self.client.models.generate_content(
-                model=self.model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
-            )
-            if response.text is None:
+            text = self.llm.invoke(prompt).text
+            if not text:
                 raise ValueError("Empty response from reranker model")
-            ordered_indices, _ = json.JSONDecoder().raw_decode(response.text.strip())
+            ordered_indices, _ = json.JSONDecoder().raw_decode(text.strip())
             reranked = [chunks[i] for i in ordered_indices if i < len(chunks)]
             return reranked[:top_n]
         except Exception as e:

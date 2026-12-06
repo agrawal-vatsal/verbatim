@@ -1,6 +1,5 @@
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -55,28 +54,11 @@ def _fake_pdfplumber(monkeypatch: pytest.MonkeyPatch, pages: list[FakePage]) -> 
     return opened
 
 
-class FakeEmbeddings:
-    def __init__(self) -> None:
-        self.calls: list[dict[str, Any]] = []
-
-    def create(self, input: list[str], model: str) -> SimpleNamespace:
-        self.calls.append({"input": input, "model": model})
-        return SimpleNamespace(data=[SimpleNamespace(embedding=[float(i), 0.5]) for i in range(len(input))])
-
-
-class FakeOpenAI:
-    instances: list["FakeOpenAI"] = []
-
-    def __init__(self, api_key: str | None = None) -> None:
-        self.api_key = api_key
-        self.embeddings = FakeEmbeddings()
-        FakeOpenAI.instances.append(self)
-
-
 @dataclass
 class FakeIngestDB:
     existing: set[tuple[str, str, str]] = field(default_factory=set)
     inserted: list[tuple[list[dict[str, Any]], list[list[float]]]] = field(default_factory=list)
+    embedded: list[list[str]] = field(default_factory=list)
 
     def has_transcript_data(self, company: str, fy: str, quarter: str) -> bool:
         return (company, fy, quarter) in self.existing
@@ -113,18 +95,6 @@ def test_get_chunks_of_empty_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ingest_data.get_chunks_from_pdf(Path("x.pdf"), {"company": "c", "fy": "f", "quarter": "q"}) == []
 
 
-# --- get_embeddings ---------------------------------------------------------------------
-
-def test_get_embeddings_uses_small_embedding_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = FakeOpenAI()
-    monkeypatch.setattr(ingest_data, "client", fake)
-
-    vectors = ingest_data.get_embeddings(["a", "b"])
-
-    assert vectors == [[0.0, 0.5], [1.0, 0.5]]
-    assert fake.embeddings.calls == [{"input": ["a", "b"], "model": "text-embedding-3-small"}]
-
-
 # --- ingest_all ----------------------------------------------------------------------------
 
 @pytest.fixture
@@ -140,7 +110,7 @@ def ingest_fakes(monkeypatch: pytest.MonkeyPatch) -> FakeIngestDB:
         return [{**meta, "page_number": 1, "content": "c1"}, {**meta, "page_number": 2, "content": "c2"}]
 
     monkeypatch.setattr(ingest_all, "get_chunks_from_pdf", fake_chunks)
-    monkeypatch.setattr(ingest_all, "get_embeddings", lambda texts: [[0.1] for _ in texts])
+    monkeypatch.setattr(ingest_all, "embed_documents", lambda texts: [[0.1] for _ in texts])
     return db
 
 
@@ -183,8 +153,12 @@ def test_ingest_all_main_reads_default_dir(
 @pytest.fixture
 def ingest_main_fakes(monkeypatch: pytest.MonkeyPatch) -> FakeIngestDB:
     db = FakeIngestDB()
-    FakeOpenAI.instances.clear()
-    monkeypatch.setattr("openai.OpenAI", FakeOpenAI)
+
+    def fake_embed_documents(texts: list[str]) -> list[list[float]]:
+        db.embedded.append(texts)
+        return [[float(i), 0.5] for i in range(len(texts))]
+
+    monkeypatch.setattr("verbatim.llm.embed_documents", fake_embed_documents)
     monkeypatch.setattr("verbatim.db.Database", lambda: db)
     _fake_pdfplumber(monkeypatch, [FakePage(i, f"page {i} text") for i in range(1, 6)])
     return db
@@ -200,7 +174,7 @@ def test_ingest_data_main_stores_only_three_chunks(ingest_main_fakes: FakeIngest
     (chunks, embeddings), = ingest_main_fakes.inserted
     assert [c["content"] for c in chunks] == ["page 1 text", "page 2 text", "page 3 text"]
     assert len(embeddings) == 3
-    assert FakeOpenAI.instances[-1].embeddings.calls[0]["input"] == ["page 1 text", "page 2 text", "page 3 text"]
+    assert ingest_main_fakes.embedded == [["page 1 text", "page 2 text", "page 3 text"]]
 
 
 def test_ingest_data_main_without_sample_file_does_nothing(ingest_main_fakes: FakeIngestDB, in_tmp_dir: Path) -> None:

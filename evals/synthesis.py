@@ -1,10 +1,10 @@
-"""Eval for answer synthesis (verbatim.synthesizer.Synthesizer, real gpt-4o-mini).
+"""Eval for answer synthesis (verbatim.synthesizer.Synthesizer, real local model via Ollama).
 
 Each case gives a question plus hand-written transcript chunks and says what a
 correct answer looks like. Deterministic graders decide pass/fail; an optional
 LLM judge (--judge) adds a faithfulness score for information only.
 
-Run: make eval-synthesis   (paid: one OpenAI call per case, two with --judge)
+Run: make eval-synthesis   (local: one Ollama call per case, two with --judge)
 """
 
 import argparse
@@ -13,12 +13,13 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
+from dotenv import load_dotenv
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 
 from evals import harness
-from evals.harness import CaseResult, finish, load_cases, require_env, run_cases
+from evals.harness import CaseResult, finish, load_cases, run_cases
+from verbatim.llm import chat_model
 from verbatim.synthesizer import Synthesizer
 
 NAME = "synthesis"
@@ -181,6 +182,8 @@ def format_context(chunks: list[dict[str, Any]]) -> str:
 # --- Optional LLM judge ---------------------------------------------------------------
 
 JUDGE_PROMPT_PATH = Path("prompts/judge_faithfulness.txt")
+# A different model family from the synthesizer, so it isn't grading its own answers.
+JUDGE_MODEL = "qwen3:8b"
 
 
 def make_judge(llm: Any) -> Judge:
@@ -247,14 +250,14 @@ def evaluate_case(case: dict[str, Any], synthesizer: SynthesizerLike, judge: Jud
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Eval cited answer synthesis (paid: OpenAI).")
-    parser.add_argument("--judge", action="store_true", help="also score faithfulness with an LLM judge (extra cost)")
+    parser = argparse.ArgumentParser(description="Eval cited answer synthesis (local, via Ollama).")
+    parser.add_argument("--judge", action="store_true", help=f"also score faithfulness with an LLM judge ({JUDGE_MODEL})")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="minimum pass rate")
     args = parser.parse_args(argv)
 
-    require_env("OPENAI_API_KEY")
+    load_dotenv()
     synthesizer = Synthesizer()
-    judge = make_judge(ChatOpenAI(model="gpt-4o-mini", temperature=0)) if args.judge else None
+    judge = make_judge(chat_model(temperature=0, format="json", model=JUDGE_MODEL)) if args.judge else None
 
     cases = load_cases("synthesis.jsonl", DATASETS_DIR)
     print(f"Running {len(cases)} synthesis cases" + (" with LLM judge" if judge else ""))

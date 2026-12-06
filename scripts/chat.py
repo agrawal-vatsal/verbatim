@@ -4,16 +4,15 @@ from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
 
 from dotenv import load_dotenv
 
-from scripts.ingest_data import get_embeddings
-
 # Project Imports
 from verbatim.db import Database
 from verbatim.graph import PipelineState, build_pipeline_graph, run_graph
+from verbatim.llm import embed_query
 from verbatim.processor import QueryProcessor
 from verbatim.reranker import LLMReranker, RerankerResult
 from verbatim.synthesizer import Synthesizer
 
-# Load API Keys from .env
+# Load DATABASE_URL and OLLAMA_* settings from .env
 load_dotenv()
 
 # Type variable for the decorator to preserve function signatures
@@ -86,8 +85,7 @@ class ChatManager:
     def _retrieve(self, extracted: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Phase 2: Hybrid Retrieval (The 'Fast' Stage)."""
         search_query: str = cast(str, extracted["search_query"])
-        # get_embeddings typically returns a list of lists
-        query_vector: List[float] = get_embeddings([search_query])[0]
+        query_vector: List[float] = embed_query(search_query)
 
         candidates: List[Dict[str, Any]] = self.db.search_hybrid_rrf(
             query_text=search_query,

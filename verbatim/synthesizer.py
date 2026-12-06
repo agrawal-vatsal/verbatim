@@ -3,14 +3,13 @@ from typing import Any
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
+
+from verbatim.llm import chat_model
 
 
 class Synthesizer:
     def __init__(self) -> None:
-        self.llm = ChatOpenAI(
-            model="gpt-4o-mini", temperature=0.2
-            )  # Using a smarter model for synthesis
+        self.llm = chat_model(temperature=0.2)
 
         prompt_path = Path("prompts/synthesis.txt")
         self.prompt_template = ChatPromptTemplate.from_messages(

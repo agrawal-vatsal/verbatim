@@ -204,7 +204,7 @@ def test_unknown_expectation_raises() -> None:
 
 def test_evaluate_case_with_real_synthesizer_and_fake_model(monkeypatch: pytest.MonkeyPatch) -> None:
     model = RecordingChatModel(responses=[f"The core NIM was 3.27% {NIM_CITE}."])
-    monkeypatch.setattr("verbatim.synthesizer.ChatOpenAI", lambda **_: model)
+    monkeypatch.setattr("verbatim.llm.ChatOllama", lambda **_: model)
     from verbatim.synthesizer import Synthesizer
 
     result = synthesis.evaluate_case(_case(), Synthesizer())
@@ -290,23 +290,17 @@ def test_main_with_judge(
     monkeypatch.setattr(synthesis, "Synthesizer", lambda: FixedSynth(f"NIM was 3.27% {NIM_CITE}."))
     judge_kwargs: list[dict[str, Any]] = []
 
-    def fake_chat_openai(**kwargs: Any) -> RecordingChatModel:
+    def fake_chat_ollama(**kwargs: Any) -> RecordingChatModel:
         judge_kwargs.append(kwargs)
         return RecordingChatModel(responses=['{"faithful": true, "unsupported_claims": []}'])
 
-    monkeypatch.setattr(synthesis, "ChatOpenAI", fake_chat_openai)
+    monkeypatch.setattr("verbatim.llm.ChatOllama", fake_chat_ollama)
 
     assert synthesis.main(["--judge"]) == 0
-    assert judge_kwargs == [{"model": "gpt-4o-mini", "temperature": 0}]
+    assert [(k["model"], k["temperature"], k["format"]) for k in judge_kwargs] == [("qwen3:8b", 0, "json")]
     assert "with LLM judge" in capsys.readouterr().out
     (report,) = results.glob("*_synthesis.json")
     assert json.loads(report.read_text())["summary"]["scores"]["judge_faithful"] == 1.0
-
-
-def test_main_requires_openai_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY")
-    with pytest.raises(SystemExit, match="OPENAI_API_KEY"):
-        synthesis.main([])
 
 
 # --- the real dataset ------------------------------------------------------------------------

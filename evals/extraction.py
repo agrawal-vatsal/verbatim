@@ -1,4 +1,4 @@
-"""Eval: query extraction (verbatim.processor.QueryProcessor, real gpt-4o-mini).
+"""Eval: query extraction (verbatim.processor.QueryProcessor, real local model via Ollama).
 
 Each case in evals/datasets/extraction.jsonl has:
   id, flow, question
@@ -10,13 +10,15 @@ A case passes when the output is a valid JSON object with all four fields, every
 expected field matches, and search_query is non-empty whenever a company is found.
 Keyword recall and search_query cleanliness are reported as scores.
 
-Run: make eval-extraction (paid).
+Run: make eval-extraction (local, via Ollama).
 """
 
 import re
 from typing import Any, Protocol, cast
 
-from evals.harness import CaseResult, finish, load_cases, require_env, run_cases
+from dotenv import load_dotenv
+
+from evals.harness import CaseResult, finish, load_cases, run_cases
 
 NAME = "extraction"
 THRESHOLD = 0.9
@@ -134,7 +136,7 @@ def build_processor() -> Processor:
 
 
 def main() -> int:
-    require_env("OPENAI_API_KEY")
+    load_dotenv()
     processor = build_processor()
     cases = load_cases(f"{NAME}.jsonl")
     print(f"Running {len(cases)} {NAME} cases...")

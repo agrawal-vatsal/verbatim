@@ -16,11 +16,10 @@ from pydantic import Field
 # This runs before any project module is imported, so their `from dotenv import load_dotenv` gets the no-op.
 dotenv.load_dotenv = lambda *args, **kwargs: False
 
-# scripts.ingest_data builds an OpenAI client at import time, which fails without a key.
-# Tests never make real API calls, so placeholders are enough.
-os.environ.setdefault("OPENAI_API_KEY", "test-placeholder")
-os.environ.setdefault("GEMINI_API_KEY", "test-placeholder")
 os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:1/test")
+# Tests assert verbatim.llm's defaults, so a developer's OLLAMA_* shell settings must not leak in.
+for _name in ("OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_NUM_CTX"):
+    os.environ.pop(_name, None)
 
 
 # --- Fake psycopg -------------------------------------------------------------

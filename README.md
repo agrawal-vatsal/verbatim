@@ -23,7 +23,7 @@ User Question
       │
       ▼
 ┌─────────────────┐
-│  1. Extraction  │  GPT-4o-mini parses the question into structured filters
+│  1. Extraction  │  gemma4:12b parses the question into structured filters
 │                 │  (company, FY, quarter) and a retrieval-optimised query
 └────────┬────────┘
          │
@@ -35,16 +35,18 @@ User Question
          │  20 candidate chunks
          ▼
 ┌─────────────────┐
-│  3. Reranking   │  Gemini 2.5 Flash (RankGPT pattern) selects the
+│  3. Reranking   │  gemma4:12b (RankGPT pattern) selects the
 │                 │  top-5 most relevant chunks from the 20 candidates
 └────────┬────────┘
          │  5 precise chunks
          ▼
 ┌─────────────────┐
-│  4. Synthesis   │  GPT-4o-mini generates a cited answer using only the
+│  4. Synthesis   │  gemma4:12b generates a cited answer using only the
 │                 │  retrieved chunks — no hallucination, strict citations
 └─────────────────┘
 ```
+
+Every model runs locally in [Ollama](https://ollama.com); the code never calls an internet API.
 
 Every query is logged to the database with split-stage latencies, retrieval signal breakdown (vector-only / keyword-only / overlap), and a **reranker displacement score** that measures how much the LLM reranker promoted lower-ranked chunks.
 
@@ -72,10 +74,12 @@ graph TD
 |---|---|
 | Pipeline orchestration | LangGraph `StateGraph` |
 | Database | PostgreSQL 16 + pgvector |
-| Embeddings | OpenAI `text-embedding-3-small` (1536-dim) |
-| Query extraction | OpenAI GPT-4o-mini via LangChain |
-| Reranking | Google Gemini 2.5 Flash Lite |
-| Synthesis | OpenAI GPT-4o |
+| Model runtime | Ollama on localhost (`verbatim/llm.py`) |
+| Embeddings | `qwen3-embedding:0.6b` (1024-dim) |
+| Query extraction | `gemma4:12b` via LangChain `ChatOllama` (JSON mode) |
+| Reranking | `gemma4:12b` (output constrained to a JSON index list) |
+| Synthesis | `gemma4:12b` |
+| Synthesis eval judge | `qwen3:8b` |
 | PDF parsing | pdfplumber + LangChain RecursiveCharacterTextSplitter |
 | Package manager | uv |
 | Type checking | mypy (strict) |
@@ -85,8 +89,7 @@ graph TD
 - Python 3.13+
 - [uv](https://docs.astral.sh/uv/getting-started/installation/)
 - [Docker](https://docs.docker.com/get-docker/) (for PostgreSQL)
-- OpenAI API key
-- Google Gemini API key
+- [Ollama](https://ollama.com/download), with about 10 GB free for models (`brew install ollama`)
 
 ## Setup
 
@@ -104,12 +107,24 @@ uv sync
 cp .env.example .env
 ```
 
-Edit `.env` and fill in your credentials:
+No API keys are needed. The defaults in `.env.example` work as they are:
 
 ```env
 DATABASE_URL=postgresql://user:user@localhost:5433/verbatim
-OPENAI_API_KEY=sk-proj-...
-GEMINI_API_KEY=AIza...
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=gemma4:12b
+OLLAMA_NUM_CTX=8192
+```
+
+`OLLAMA_BASE_URL` must point at this machine, and Ollama's `-cloud` models are refused. The embedding model is fixed in `verbatim/llm.py` because changing it needs a migration and a re-ingest.
+
+### 2b. Start Ollama and pull the models
+
+```bash
+brew services start ollama
+ollama pull gemma4:12b             # extraction, reranking, synthesis
+ollama pull qwen3-embedding:0.6b   # embeddings
+ollama pull qwen3:8b               # optional: judge for `make eval-synthesis --judge`
 ```
 
 ### 3. Start PostgreSQL
@@ -222,9 +237,9 @@ uv run python -m scripts.stats
 
 **Reading the dashboard:**
 
-- **Reranking row**: shows what the Gemini reranker call costs in latency; if P95 is high relative to synthesis it may not be worth the trade-off.
+- **Reranking row**: shows what the local reranker call costs in latency; if P95 is high relative to synthesis it may not be worth the trade-off.
 - **Retrieval signal**: shows whether hybrid search is balanced. High vector-only % means keyword search isn't contributing much. High overlap % means both engines agree, which is a strong relevance signal.
-- **Reranker displacement**: measures how much the LLM reranker actually reorders chunks. P50 near 0 means it rubber-stamps the RRF ranking (wasted API call); P50 above ~0.15 means it's genuinely promoting different chunks.
+- **Reranker displacement**: measures how much the LLM reranker actually reorders chunks. P50 near 0 means it rubber-stamps the RRF ranking (wasted model call); P50 above ~0.15 means it's genuinely promoting different chunks.
 
 ## Project structure
 
@@ -233,9 +248,10 @@ verbatim/
 ├── verbatim/               # Core library
 │   ├── db.py               # Database layer (PostgreSQL + pgvector)
 │   ├── graph.py            # Query pipeline as a LangGraph StateGraph
-│   ├── processor.py        # Query extraction (GPT-4o-mini via LangChain)
-│   ├── reranker.py         # LLM reranker (Gemini RankGPT) + displacement metric
-│   └── synthesizer.py      # Answer synthesis (GPT-4o)
+│   ├── llm.py              # Builds every model (Ollama, localhost only)
+│   ├── processor.py        # Query extraction (gemma4 via LangChain)
+│   ├── reranker.py         # LLM reranker (RankGPT pattern) + displacement metric
+│   └── synthesizer.py      # Answer synthesis (gemma4)
 │
 ├── scripts/
 │   ├── chat.py             # Main CLI — ChatManager orchestrator

@@ -1,0 +1,56 @@
+"""Every model Verbatim uses runs in Ollama on this machine; this module is the only place they are built."""
+
+import os
+from typing import Any, Literal
+from urllib.parse import urlparse
+
+from langchain_ollama import ChatOllama, OllamaEmbeddings
+
+DEFAULT_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_CHAT_MODEL = "gemma4:12b"
+DEFAULT_NUM_CTX = 8192
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+# Its 1024-dim output must match transcript_chunks.embedding (migrations/0008);
+# switching models needs a new migration and a full re-ingest.
+EMBED_MODEL = "qwen3-embedding:0.6b"
+# Qwen3-Embedding is asymmetric: queries carry a task instruction, documents are embedded as-is.
+QUERY_INSTRUCTION = "Given a question about a company's earnings call, retrieve transcript passages that answer it"
+
+OutputFormat = Literal["json"] | dict[str, Any] | None
+
+
+def base_url() -> str:
+    url = os.getenv("OLLAMA_BASE_URL", DEFAULT_BASE_URL)
+    if urlparse(url).hostname not in LOCAL_HOSTS:
+        raise ValueError(f"OLLAMA_BASE_URL must point at this machine (localhost), got {url!r}")
+    return url
+
+
+def local_model(name: str) -> str:
+    # Ollama's "*-cloud" / ":cloud" tags run on ollama.com, not on this machine.
+    if name.partition(":")[2].endswith("cloud"):
+        raise ValueError(f"{name!r} is an Ollama cloud model; only models that run locally are allowed")
+    return name
+
+
+def chat_model(*, temperature: float, format: OutputFormat = None, model: str | None = None) -> ChatOllama:
+    return ChatOllama(
+        model=local_model(model or os.getenv("OLLAMA_MODEL") or DEFAULT_CHAT_MODEL),
+        base_url=base_url(),
+        temperature=temperature,
+        num_ctx=int(os.getenv("OLLAMA_NUM_CTX", str(DEFAULT_NUM_CTX))),
+        format=format,
+    )
+
+
+def _embedder() -> OllamaEmbeddings:
+    return OllamaEmbeddings(model=local_model(EMBED_MODEL), base_url=base_url())
+
+
+def embed_documents(texts: list[str]) -> list[list[float]]:
+    return _embedder().embed_documents(texts)
+
+
+def embed_query(text: str) -> list[float]:
+    return _embedder().embed_query(f"Instruct: {QUERY_INSTRUCTION}\nQuery: {text}")

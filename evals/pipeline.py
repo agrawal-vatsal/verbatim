@@ -5,7 +5,7 @@ case and checks guardrails, scope filtering and citations. It deliberately skips
 _log_interaction / run_pipeline so evals never write to query_logs.
 
 Needs: make db-up && make db-init && make download && make ingest
-Run:   make eval-pipeline   (paid: OpenAI + Gemini calls per case)
+Run:   make eval-pipeline   (local: Ollama calls per case)
 """
 
 import argparse
@@ -170,16 +170,15 @@ def preflight() -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="End-to-end pipeline eval against the real DB (paid).")
+    parser = argparse.ArgumentParser(description="End-to-end pipeline eval against the real DB (local, via Ollama).")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="minimum pass rate")
     args = parser.parse_args(argv)
 
-    require_env("DATABASE_URL", "OPENAI_API_KEY", "GEMINI_API_KEY")
+    require_env("DATABASE_URL")
     problem = preflight()
     if problem:
         raise SystemExit(problem)
 
-    # Imported here: scripts.chat builds an OpenAI client at import time, which needs the key checked above.
     from scripts.chat import ChatManager
 
     manager = ChatManager()

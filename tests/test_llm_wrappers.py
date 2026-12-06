@@ -41,7 +41,7 @@ def test_query_processor_extracts_json_and_injects_companies(monkeypatch: pytest
     assert result == payload
     assert created == [
         {"model": "gemma4:12b", "base_url": DEFAULT_BASE_URL, "temperature": 0, "num_ctx": 8192, "num_predict": 512,
-         "format": "json"}
+         "reasoning": False, "format": "json"}
     ]
     system, user = model.seen[0]
     assert "VALID COMPANIES: HDFC_Bank, Infosys" in system.content

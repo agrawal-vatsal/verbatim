@@ -37,14 +37,15 @@ def local_model(name: str) -> str:
 def chat_model(
     *, temperature: float, max_tokens: int, format: OutputFormat = None, model: str | None = None
 ) -> ChatOllama:
-    # max_tokens is required: with constrained JSON output, models sometimes finish the JSON and then
-    # keep generating until the context fills, turning a ~10s call into minutes.
+    # Thinking models (gemma4, qwen3) think by default, and thinking tokens count against max_tokens:
+    # gemma4 spent all 512 thinking and returned an empty answer. Unbounded, it ran for minutes.
     return ChatOllama(
         model=local_model(model or os.getenv("OLLAMA_MODEL") or DEFAULT_CHAT_MODEL),
         base_url=base_url(),
         temperature=temperature,
         num_ctx=int(os.getenv("OLLAMA_NUM_CTX", str(DEFAULT_NUM_CTX))),
         num_predict=max_tokens,
+        reasoning=False,
         format=format,
     )
 

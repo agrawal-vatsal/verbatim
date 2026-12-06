@@ -43,6 +43,7 @@ def test_chat_model_reads_overrides_from_env(monkeypatch: pytest.MonkeyPatch) ->
     assert (model.model, model.base_url, model.num_ctx, model.temperature, model.num_predict) == (
         "llama3.1:8b", "http://localhost:9999", 16384, 0.3, 256
     )
+    assert model.reasoning is False  # thinking would spend the max_tokens budget before the answer
 
 
 def test_chat_model_explicit_model_wins_over_env(monkeypatch: pytest.MonkeyPatch) -> None:

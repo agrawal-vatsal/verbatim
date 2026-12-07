@@ -5,20 +5,25 @@ Each case in evals/datasets/extraction.jsonl has:
   expected: subset of {company, fy, quarter}; a value, null, or a list of acceptable values
   search_query_keywords (optional): groups of alternatives; each group needs one hit in search_query
   forbidden_in_query (optional): extra phrases that must not appear in search_query
+  history (optional): earlier turns, oldest first, each {question, company, fy, quarter, answer};
+    a null company marks a turn the pipeline stopped on, with the stop message as its answer
+  question_keywords (optional): keyword groups the rewritten standalone question must contain
 
 A case passes when the output is a valid JSON object with all four fields, every
 expected field matches, and search_query is non-empty whenever a company is found.
-Keyword recall and search_query cleanliness are reported as scores.
+Keyword recall (search_query and question) and search_query cleanliness are reported as scores.
 
 Run: make eval-extraction (local, via Ollama).
 """
 
 import re
+from collections.abc import Sequence
 from typing import Any, Protocol, cast
 
 from dotenv import load_dotenv
 
 from evals.harness import CaseResult, finish, load_cases, run_cases
+from verbatim.graph import Turn
 
 NAME = "extraction"
 THRESHOLD = 0.9
@@ -30,7 +35,7 @@ _PERIOD_PATTERN = re.compile(r"\bFY\s?\d{2,4}\b|\bQ[1-4]\b", re.IGNORECASE)
 
 
 class Processor(Protocol):
-    def process_query(self, user_input: str) -> dict[str, Any]: ...
+    def process_query(self, user_input: str, history: Sequence[Turn] = ()) -> dict[str, Any]: ...
 
 
 class StubCompanyDB:
@@ -110,14 +115,30 @@ def grade(case: dict[str, Any], output: Any) -> CaseResult:
     if leaks:
         details["search_query_leaks"] = leaks
 
+    question_groups = case.get("question_keywords", [])
+    if question_groups:
+        question = out.get("question")
+        scores["question_keyword_recall"] = keyword_recall(question if isinstance(question, str) else "", question_groups)
+
     return CaseResult(case_id=case["id"], passed=fields_ok and nonempty_ok, scores=scores, details=details)
 
 
 # --- Runner ----------------------------------------------------------------------
 
+def case_history(case: dict[str, Any]) -> list[Turn]:
+    """The case's earlier turns in the shape ChatManager keeps them."""
+    turns = []
+    for t in case.get("history", []):
+        extracted = None if t["company"] is None else {
+            "question": t["question"], "company": t["company"], "fy": t["fy"], "quarter": t["quarter"],
+        }
+        turns.append(Turn(question=t["question"], extracted=extracted, answer=t["answer"], sources=[]))
+    return turns
+
+
 def evaluate_case(case: dict[str, Any], processor: Processor) -> CaseResult:
     try:
-        output = processor.process_query(case["question"])
+        output = processor.process_query(case["question"], case_history(case))
     except Exception as e:  # noqa: BLE001 - a parse failure is a graded outcome, not a crash
         return CaseResult(
             case_id=case["id"],

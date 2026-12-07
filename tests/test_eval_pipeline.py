@@ -38,7 +38,7 @@ class FakeManager:
     def _extract(self, user_input: str) -> dict[str, Any] | None:
         self.calls.append("extract")
         self.latencies["_extract"] = 5
-        return self.extracted
+        return None if self.extracted is None else {"question": user_input, **self.extracted}
 
     def _retrieve(self, extracted: dict[str, Any]) -> list[dict[str, Any]]:
         self.calls.append("retrieve")
@@ -203,8 +203,8 @@ class ChatDeps:
     def log_query(self, data: dict[str, Any]) -> None:
         self.logged.append(data)
 
-    def process_query(self, user_input: str) -> dict[str, Any]:
-        return self.extracted
+    def process_query(self, user_input: str, history: Any = ()) -> dict[str, Any]:
+        return {"question": user_input, **self.extracted}
 
     def rerank(self, query: str, chunks: list[dict[str, Any]], top_n: int = 5) -> RerankerResult:
         return RerankerResult(chunks=chunks[:2], pre_ce_ids=[], post_ce_ids=[], displacement_score=0.0)

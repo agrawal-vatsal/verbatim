@@ -1,6 +1,7 @@
 import functools
 import time
 from collections import deque
+from collections.abc import Sequence
 from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
 
 from dotenv import load_dotenv
@@ -91,9 +92,9 @@ class ChatManager:
         )
 
     @track_latency
-    def _extract(self, user_input: str) -> Optional[Dict[str, Any]]:
-        """Phase 1: Metadata extraction and guardrails."""
-        extracted: Dict[str, Any] = self.processor.process_query(user_input)
+    def _extract(self, user_input: str, history: Sequence[Turn] = ()) -> Optional[Dict[str, Any]]:
+        """Phase 1: Metadata extraction and guardrails, reading the message in the light of earlier turns."""
+        extracted: Dict[str, Any] = self.processor.process_query(user_input, history)
 
         company: Optional[str] = extracted.get("company")
         if not company or company == "null":
@@ -226,10 +227,12 @@ class ChatManager:
 
         state = run_graph(self.graph, user_input, list(self.history))
 
+        extracted = state.get("extracted")
+        if extracted is not None and extracted["question"].strip() != user_input.strip():
+            print(f"🔎 Interpreted as: {extracted['question']}")
         if state.get("stopped_at") == "retrieve":
             self.stop_reason = "No relevant data found."
             print(f"⚠️ {self.stop_reason}")
-        extracted = state.get("extracted")
         if "answer" in state and extracted is not None:
             self._display_result(state["answer"], extracted, state.get("sources", []))
 

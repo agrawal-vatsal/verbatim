@@ -8,6 +8,7 @@ import pytest
 
 from tests.conftest import FakeDecisionModel, RecordingChatModel
 from verbatim import processor, reranker, synthesizer
+from verbatim.graph import Turn
 from verbatim.llm import DEFAULT_BASE_URL
 
 
@@ -38,19 +39,70 @@ def test_query_processor_extracts_json_and_injects_companies(monkeypatch: pytest
     qp = processor.QueryProcessor(_StubDB())  # type: ignore[arg-type]
     result = qp.process_query("What did HDFC say about NIM?")
 
-    assert result == payload
+    assert result == {**payload, "question": "What did HDFC say about NIM?"}
     assert created == [
         {"model": "gemma4:12b", "base_url": DEFAULT_BASE_URL, "temperature": 0, "num_ctx": 8192, "num_predict": 512,
          "reasoning": False, "format": "json"}
     ]
     system, user = model.seen[0]
     assert "VALID COMPANIES: HDFC_Bank, Infosys" in system.content
+    assert "CONVERSATION SO FAR" in system.content and "\n(none)\n" in system.content
     assert user.content == "What did HDFC say about NIM?"
 
 
 def test_query_processor_parses_fenced_json(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fake_chat(monkeypatch, '```json\n{"company": null}\n```')
-    assert processor.QueryProcessor(_StubDB()).process_query("hi") == {"company": None}  # type: ignore[arg-type]
+    assert processor.QueryProcessor(_StubDB()).process_query("hi") == {"company": None, "question": "hi"}  # type: ignore[arg-type]
+
+
+ANSWERED_TURN: Turn = Turn(
+    question="What about NIM?",
+    extracted={"question": "What did HDFC Bank say about NIM in Q2 FY26?", "company": "HDFC_Bank", "fy": "FY26", "quarter": None},
+    answer="Margins dipped.",
+    sources=[],
+)
+STOPPED_TURN: Turn = Turn(question="Deposit growth?", extracted=None, answer="Specify a company.", sources=[])
+
+
+def test_format_conversation() -> None:
+    assert processor.format_conversation([]) == "(none)"
+    assert processor.format_conversation([ANSWERED_TURN, STOPPED_TURN]) == (
+        "[1] User: What did HDFC Bank say about NIM in Q2 FY26?\n"
+        "Scope: company=HDFC_Bank, fy=FY26, quarter=null\n"
+        "Assistant: Margins dipped.\n\n"
+        "[2] User: Deposit growth?\n"
+        "Scope: not answered\n"
+        "Assistant: Specify a company."
+    )
+
+
+def test_query_processor_shows_the_conversation_and_keeps_the_resolved_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {"question": "What did HDFC Bank say about deposits in Q2 FY26?", "company": "HDFC_Bank"}
+    model, _ = _install_fake_chat(monkeypatch, json.dumps(payload))
+
+    result = processor.QueryProcessor(_StubDB()).process_query("And deposits?", [ANSWERED_TURN])  # type: ignore[arg-type]
+
+    assert result == payload
+    system, user = model.seen[0]
+    assert "[1] User: What did HDFC Bank say about NIM in Q2 FY26?" in system.content
+    assert user.content == "And deposits?"
+
+
+@pytest.mark.parametrize(
+    ("history", "model_question"),
+    [
+        ([], "A rewritten first question"),  # a first question is never rewritten
+        ([ANSWERED_TURN], None),
+        ([ANSWERED_TURN], "   "),
+        ([ANSWERED_TURN], 42),
+    ],
+)
+def test_query_processor_falls_back_to_the_message_as_typed(
+    monkeypatch: pytest.MonkeyPatch, history: list[Turn], model_question: Any
+) -> None:
+    _install_fake_chat(monkeypatch, json.dumps({"question": model_question, "company": "HDFC_Bank"}))
+    result = processor.QueryProcessor(_StubDB()).process_query("And deposits?", history)  # type: ignore[arg-type]
+    assert result["question"] == "And deposits?"
 
 
 SYNTH_CHUNKS = [

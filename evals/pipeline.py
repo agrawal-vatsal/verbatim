@@ -132,9 +132,9 @@ def evaluate_case(case: dict[str, Any], manager: ManagerLike) -> CaseResult:
         else:
             reranked = manager._rerank(str(extracted["search_query"]), candidates)
             chunks = reranked["chunks"]
-            probability = manager._check_answerable(question, chunks)
+            probability = manager._check_answerable(extracted["question"], chunks)
             gated = not gate_passes(probability, manager.ANSWERABLE_THRESHOLD)
-            result = SynthesizedAnswer(text=REFUSAL_TEXT, sources=[]) if gated else manager._synthesize(question, chunks)
+            result = SynthesizedAnswer(text=REFUSAL_TEXT, sources=[]) if gated else manager._synthesize(extracted["question"], chunks)
             answer = result["text"]
             citations = source_citations(result["sources"])
             inline, inline_malformed = parse_citations(answer)

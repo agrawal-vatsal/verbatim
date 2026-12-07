@@ -28,6 +28,8 @@ class Fakes:
     search_calls: list[dict[str, Any]] = field(default_factory=list)
     logged: list[dict[str, Any]] = field(default_factory=list)
     synth_calls: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
+    answerable_calls: list[str] = field(default_factory=list)
+    extract_calls: list[tuple[str, list[Any]]] = field(default_factory=list)
     embedded: list[str] = field(default_factory=list)
 
     # Database
@@ -43,9 +45,10 @@ class Fakes:
             raise self.log_error
         self.logged.append(data)
 
-    # QueryProcessor
-    def process_query(self, user_input: str) -> dict[str, Any]:
-        return self.extracted
+    # QueryProcessor: like the real one, it keeps the message as the question unless told otherwise
+    def process_query(self, user_input: str, history: Any = ()) -> dict[str, Any]:
+        self.extract_calls.append((user_input, list(history)))
+        return {"question": user_input, **self.extracted}
 
     # LLMReranker: reverse order, keep 2
     def rerank(self, query: str, chunks: list[dict[str, Any]], top_n: int = 5) -> RerankerResult:
@@ -59,6 +62,7 @@ class Fakes:
 
     # Synthesizer
     def answerable_probability(self, question: str, chunks: list[dict[str, Any]]) -> float:
+        self.answerable_calls.append(question)
         if self.answerable_error:
             raise self.answerable_error
         return self.answerable
@@ -127,7 +131,7 @@ def test_extract_rejects_quarter_without_fy(fakes: Fakes, capsys: pytest.Capture
 
 def test_extract_passes_valid_query_and_records_latency(fakes: Fakes) -> None:
     manager = chat.ChatManager()
-    assert manager._extract("q") == EXTRACTED
+    assert manager._extract("q") == {**EXTRACTED, "question": "q"}
     assert "_extract" in manager.latencies
 
 
@@ -210,7 +214,7 @@ def test_run_pipeline_stops_when_extraction_fails(fakes: Fakes) -> None:
 def test_run_pipeline_returns_final_graph_state(fakes: Fakes) -> None:
     state = chat.ChatManager().run_pipeline("What about NIM?")
     assert state["answer"] == "the answer"
-    assert state["extracted"] == EXTRACTED
+    assert state["extracted"] == {**EXTRACTED, "question": "What about NIM?"}
     assert state["rerank"]["displacement_score"] == 0.42
     assert "stopped_at" not in state
 
@@ -273,7 +277,7 @@ def test_each_question_sees_the_earlier_turns(fakes: Fakes) -> None:
     assert first["history"] == []
     assert second["history"] == [{
         "question": "What about NIM?",
-        "extracted": EXTRACTED,
+        "extracted": {**EXTRACTED, "question": "What about NIM?"},
         "answer": "the answer",
         "sources": [CANDIDATES[2], CANDIDATES[1]],
     }]
@@ -288,11 +292,44 @@ def test_refusals_and_early_stops_are_kept_with_what_the_user_was_shown(fakes: F
     fakes.candidates, fakes.answerable = list(CANDIDATES), 0.01
     manager.run_pipeline("And dividends?")
 
-    assert [(t["extracted"], t["answer"], t["sources"]) for t in manager.history] == [
+    assert [(t["extracted"] and t["extracted"]["company"], t["answer"], t["sources"]) for t in manager.history] == [
         (None, "Specify a company. Options: HDFC_Bank, Infosys", []),
-        (EXTRACTED, "No relevant data found.", []),
-        (EXTRACTED, REFUSAL_TEXT, []),
+        ("HDFC_Bank", "No relevant data found.", []),
+        ("HDFC_Bank", REFUSAL_TEXT, []),
     ]
+
+
+def test_follow_up_is_extracted_with_history_and_answered_as_resolved(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manager = chat.ChatManager()
+    manager.run_pipeline("What about NIM?")
+    fakes.extracted = {**EXTRACTED, "question": "What did HDFC Bank say about deposits in Q2 FY26?"}
+    capsys.readouterr()
+
+    manager.run_pipeline("And deposits?")
+
+    question, history = fakes.extract_calls[-1]
+    assert question == "And deposits?"
+    assert [t["question"] for t in history] == ["What about NIM?"]
+    resolved = "What did HDFC Bank say about deposits in Q2 FY26?"
+    assert fakes.answerable_calls[-1] == resolved and fakes.synth_calls[-1][0] == resolved
+    assert fakes.logged[-1]["question"] == "And deposits?"  # the log keeps what the user typed
+    assert manager.history[-1]["extracted"]["question"] == resolved  # type: ignore[index]
+    assert capsys.readouterr().out.startswith(f"🔎 Interpreted as: {resolved}\n")
+
+
+def test_interpretation_is_shown_only_when_it_differs(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
+    chat.ChatManager().run_pipeline("What about NIM?")
+    assert "Interpreted as" not in capsys.readouterr().out
+
+
+def test_interpretation_is_shown_before_a_stop(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
+    fakes.extracted, fakes.candidates = {**EXTRACTED, "question": "What did HDFC Bank say about capex?"}, []
+    chat.ChatManager().run_pipeline("capex?")
+    assert capsys.readouterr().out == (
+        "🔎 Interpreted as: What did HDFC Bank say about capex?\n⚠️ No relevant data found.\n"
+    )
 
 
 def test_history_keeps_only_the_latest_turns(fakes: Fakes) -> None:

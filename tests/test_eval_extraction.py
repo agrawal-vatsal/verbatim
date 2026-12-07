@@ -24,6 +24,12 @@ def _case(**overrides: Any) -> dict[str, Any]:
     return case
 
 
+HISTORY_TURN: dict[str, Any] = {
+    "question": "What did HDFC Bank say about NIM in Q2 FY26?", "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2",
+    "answer": "Margins dipped.",
+}
+
+
 def _output(**overrides: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "company": "HDFC_Bank",
@@ -43,6 +49,8 @@ def _ideal_output(case: dict[str, Any]) -> dict[str, Any]:
     groups = case.get("search_query_keywords", [])
     keywords = [g if isinstance(g, str) else g[0] for g in groups]
     out["search_query"] = " ".join(keywords) or "management commentary outlook"
+    question_keywords = [g if isinstance(g, str) else g[0] for g in case.get("question_keywords", [])]
+    out["question"] = " ".join(question_keywords) or case["question"]
     return out
 
 
@@ -148,6 +156,13 @@ def test_grade_treats_string_null_company_as_not_found() -> None:
     assert result.passed
 
 
+@pytest.mark.parametrize(("question", "recall"), [("HDFC Bank deposits in Q2", 1.0), ("HDFC Bank", 0.5), (None, 0.0)])
+def test_grade_scores_the_rewritten_question_without_failing(question: Any, recall: float) -> None:
+    result = extraction.grade(_case(question_keywords=[["HDFC"], ["deposit"]]), _output(question=question))
+    assert result.passed
+    assert result.scores["question_keyword_recall"] == recall
+
+
 def test_grade_reports_leaks_and_low_keyword_recall_without_failing() -> None:
     case = _case(forbidden_in_query=["outlook"])
     result = extraction.grade(case, _output(search_query="HDFC deposits Q2 FY26 outlook"))
@@ -173,6 +188,27 @@ def test_evaluate_case_with_real_prompt_and_parser(monkeypatch: pytest.MonkeyPat
     system, user = model.seen[0]
     assert "VALID COMPANIES: HDFC_Bank, ICICI_Bank, Infosys, Larsen_and_Toubro" in system.content
     assert user.content == _case()["question"]
+
+
+def test_evaluate_case_sends_the_case_history_as_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _patch_chat(monkeypatch, [json.dumps(_output(question="What did HDFC Bank say about deposits in Q2 FY26?"))])
+    case = _case(question="And deposits?", history=[HISTORY_TURN], question_keywords=[["HDFC"], ["deposit"]])
+
+    result = extraction.evaluate_case(case, extraction.build_processor())
+
+    assert result.passed and result.scores["question_keyword_recall"] == 1.0
+    system, user = model.seen[0]
+    assert "[1] User: What did HDFC Bank say about NIM in Q2 FY26?" in system.content
+    assert user.content == "And deposits?"
+
+
+def test_case_history_marks_stopped_turns_as_unanswered() -> None:
+    stopped = {"question": "Deposits?", "company": None, "fy": None, "quarter": None, "answer": "Specify a company."}
+    answered, unanswered = extraction.case_history({"history": [HISTORY_TURN, stopped]})
+    assert answered["extracted"] == {"question": HISTORY_TURN["question"], "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2"}
+    assert answered["answer"] == HISTORY_TURN["answer"] and answered["sources"] == []
+    assert unanswered["extracted"] is None and unanswered["answer"] == "Specify a company."
+    assert extraction.case_history({}) == []
 
 
 def test_evaluate_case_scores_unparseable_output_as_invalid_json(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -246,8 +282,12 @@ def test_dataset_schema() -> None:
             assert value in allowed_company, case["id"]
         assert expected.get("fy") is None or re.fullmatch(r"FY\d{2}", expected["fy"]), case["id"]
         assert expected.get("quarter") is None or re.fullmatch(r"Q[1-4]", expected["quarter"]), case["id"]
-        for group in case.get("search_query_keywords", []):
-            assert isinstance(group, str) or (isinstance(group, list) and all(isinstance(g, str) for g in group))
+        for key in ("search_query_keywords", "question_keywords"):
+            for group in case.get(key, []):
+                assert isinstance(group, str) or (isinstance(group, list) and all(isinstance(g, str) for g in group))
+        for turn in case.get("history", []):
+            assert set(turn) == {"question", "company", "fy", "quarter", "answer"}, case["id"]
+            assert turn["company"] in allowed_company and turn["question"] and turn["answer"], case["id"]
 
 
 def test_dataset_covers_every_flow() -> None:
@@ -255,4 +295,5 @@ def test_dataset_covers_every_flow() -> None:
     assert flows >= {
         "full", "phrasing", "abbreviation", "typo", "fy_only", "quarter_only", "no_company",
         "not_in_list", "multi_company", "relative_time", "injection", "chitchat",
+        "follow_up_topic", "follow_up_period", "follow_up_company", "follow_up_reference", "clarification", "topic_switch",
     }

@@ -4,23 +4,26 @@ import runpy
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import dotenv
 import psycopg
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from ollama import SystemOneResponse
 from pydantic import Field
+
+if TYPE_CHECKING:
+    from verbatim.synthesizer import SynthesizedAnswer
 
 # Never let tests read the developer's real .env (real keys, real DATABASE_URL).
 # This runs before any project module is imported, so their `from dotenv import load_dotenv` gets the no-op.
 dotenv.load_dotenv = lambda *args, **kwargs: False
 
-# scripts.ingest_data builds an OpenAI client at import time, which fails without a key.
-# Tests never make real API calls, so placeholders are enough.
-os.environ.setdefault("OPENAI_API_KEY", "test-placeholder")
-os.environ.setdefault("GEMINI_API_KEY", "test-placeholder")
 os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:1/test")
+# Tests assert verbatim.llm's defaults, so a developer's OLLAMA_* shell settings must not leak in.
+for _name in ("OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_NUM_CTX", "OLLAMA_JUDGE_MODEL"):
+    os.environ.pop(_name, None)
 
 
 # --- Fake psycopg -------------------------------------------------------------
@@ -110,13 +113,49 @@ def fake_db(monkeypatch: pytest.MonkeyPatch) -> FakeDB:
 # --- Fake chat model ------------------------------------------------------------
 
 class RecordingChatModel(FakeListChatModel):
-    """FakeListChatModel that also records the messages it was sent."""
+    """FakeListChatModel that also records the messages it was sent and the call options (e.g. a bound `format`)."""
 
     seen: list[Any] = Field(default_factory=list)
+    call_kwargs: list[dict[str, Any]] = Field(default_factory=list)
 
     def _call(self, *args: Any, **kwargs: Any) -> str:
         self.seen.append(args[0])
+        self.call_kwargs.append({k: v for k, v in kwargs.items() if k != "run_manager"})
         return super()._call(*args, **kwargs)
+
+
+# --- Fake decision model (autotrust-jev via ollama.Client.systemone) ---------------
+
+@dataclass
+class FakeDecisionModel:
+    """Stands in for ollama.Client: records each systemone request and answers every question
+    with `probability`, parsed through the real SystemOneResponse type."""
+
+    probability: float = 0.8
+    answer_type: str = "noul"
+    hosts: list[str] = field(default_factory=list)
+    requests: list[dict[str, Any]] = field(default_factory=list)
+
+    def client(self, host: str) -> "FakeDecisionModel":
+        self.hosts.append(host)
+        return self
+
+    def systemone(self, *, model: str, state: Any, questions: dict[str, Any]) -> SystemOneResponse:
+        self.requests.append({"model": model, "state": state, "questions": questions})
+        if self.answer_type == "noul":
+            answer: dict[str, Any] = {"type": "noul", "noul": self.probability}
+        else:
+            answer = {"type": "choice", "choice": "a", "probabilities": {"a": 1.0}, "confidence": 1.0}
+        return SystemOneResponse.model_validate(
+            {"model": model, "answers": {k: answer for k in questions}, "usage": {"input_tokens": 1, "output_tokens": 1}}
+        )
+
+
+@pytest.fixture
+def decision_model(monkeypatch: pytest.MonkeyPatch) -> FakeDecisionModel:
+    fake = FakeDecisionModel()
+    monkeypatch.setattr("ollama.Client", lambda host: fake.client(host))
+    return fake
 
 
 # --- Running scripts as __main__ ---------------------------------------------------
@@ -139,3 +178,17 @@ def run_main(module: str) -> dict[str, Any]:
 def in_tmp_dir(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     monkeypatch.chdir(tmp_path)
     yield tmp_path
+
+
+# --- Structured answers -----------------------------------------------------------
+
+def cited(answer: str) -> "SynthesizedAnswer":
+    """Write a test answer with inline citations; get the synthesizer's shape: clean text plus source chunks."""
+    import re
+
+    from evals.synthesis import parse_citations
+    from verbatim.synthesizer import SynthesizedAnswer  # noqa: F811 - runtime import; conftest loads before project modules
+
+    citations, _ = parse_citations(answer)
+    sources = [{"company": c.company, "fy": c.fy, "quarter": c.quarter, "page_number": c.page} for c in citations]
+    return SynthesizedAnswer(text=re.sub(r"\s*\[[^\[\]]*FY\d{2}[^\[\]]*\]", "", answer).strip(), sources=sources)

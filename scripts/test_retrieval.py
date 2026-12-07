@@ -1,7 +1,7 @@
 import sys
 
-from scripts.ingest_data import get_embeddings
 from verbatim.db import Database
+from verbatim.llm import embed_query
 
 
 def ask_verbatim(question: str) -> None:
@@ -10,8 +10,7 @@ def ask_verbatim(question: str) -> None:
     print(f"🔍 Question: {question}")
 
     # 1. Turn the question into a vector
-    # (We wrap it in a list because our get_embeddings function expects a list)
-    question_vector = get_embeddings([question])[0]
+    question_vector = embed_query(question)
 
     # 2. Search the database
     results = db.search_similar_chunks(question_vector, limit=3)

@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(
     not TEST_DATABASE_URL, reason="set TEST_DATABASE_URL to a throwaway Postgres + pgvector database"
 )
 
-DIM = 1536
+DIM = 1024
 
 
 def one_hot(i: int) -> list[float]:

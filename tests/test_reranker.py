@@ -10,22 +10,21 @@ def _chunks(n: int) -> list[dict[str, Any]]:
     return [{"id": f"id-{i}", "content": f"chunk {i}"} for i in range(n)]
 
 
-class _FakeModels:
+class _FakeLLM:
     def __init__(self, text: str | None = None, error: Exception | None = None) -> None:
         self.text = text
         self.error = error
 
-    def generate_content(self, **_: Any) -> SimpleNamespace:
+    def invoke(self, _prompt: str) -> SimpleNamespace:
         if self.error is not None:
             raise self.error
         return SimpleNamespace(text=self.text)
 
 
-def _reranker(models: _FakeModels) -> LLMReranker:
-    # Skip __init__ so no Gemini client or prompt file is needed.
+def _reranker(llm: _FakeLLM) -> LLMReranker:
+    # Skip __init__ so no chat model or prompt file is needed.
     reranker = LLMReranker.__new__(LLMReranker)
-    reranker.client = SimpleNamespace(models=models)  # type: ignore[assignment]
-    reranker.model_name = "fake"
+    reranker.llm = llm  # type: ignore[assignment]
     reranker.prompt_template = "{query}\n{chunks}"
     return reranker
 
@@ -53,13 +52,13 @@ def test_displacement_degenerate_sizes_return_zero(n: int, k: int) -> None:
 # --- LLMReranker.rerank -----------------------------------------------------
 
 def test_rerank_empty_input() -> None:
-    result = _reranker(_FakeModels(text="[]")).rerank("q", [])
+    result = _reranker(_FakeLLM(text="[]")).rerank("q", [])
     assert result == {"chunks": [], "pre_ce_ids": [], "post_ce_ids": [], "displacement_score": 0.0}
 
 
 def test_rerank_applies_llm_order_and_truncates() -> None:
     chunks = _chunks(10)
-    result = _reranker(_FakeModels(text="[9, 8, 7, 6, 5, 4]")).rerank("q", chunks, top_n=3)
+    result = _reranker(_FakeLLM(text="[9, 8, 7, 6, 5, 4]")).rerank("q", chunks, top_n=3)
 
     assert result["post_ce_ids"] == ["id-9", "id-8", "id-7"]
     assert result["pre_ce_ids"] == [c["id"] for c in chunks]
@@ -67,20 +66,20 @@ def test_rerank_applies_llm_order_and_truncates() -> None:
 
 
 def test_rerank_drops_out_of_range_indices() -> None:
-    result = _reranker(_FakeModels(text="[42, 1, 0]")).rerank("q", _chunks(3), top_n=5)
+    result = _reranker(_FakeLLM(text="[42, 1, 0]")).rerank("q", _chunks(3), top_n=5)
     assert result["post_ce_ids"] == ["id-1", "id-0"]
 
 
 def test_rerank_tolerates_trailing_text_after_json() -> None:
-    result = _reranker(_FakeModels(text="[2, 0, 1]\nsome trailing explanation")).rerank("q", _chunks(3))
+    result = _reranker(_FakeLLM(text="[2, 0, 1]\nsome trailing explanation")).rerank("q", _chunks(3))
     assert result["post_ce_ids"] == ["id-2", "id-0", "id-1"]
 
 
 @pytest.mark.parametrize(
-    "models",
-    [_FakeModels(error=RuntimeError("boom")), _FakeModels(text=None), _FakeModels(text="not json")],
+    "llm",
+    [_FakeLLM(error=RuntimeError("boom")), _FakeLLM(text=None), _FakeLLM(text=""), _FakeLLM(text="not json")],
 )
-def test_rerank_falls_back_to_rrf_order_on_failure(models: _FakeModels) -> None:
-    result = _reranker(models).rerank("q", _chunks(8), top_n=5)
+def test_rerank_falls_back_to_rrf_order_on_failure(llm: _FakeLLM) -> None:
+    result = _reranker(llm).rerank("q", _chunks(8), top_n=5)
     assert result["post_ce_ids"] == [f"id-{i}" for i in range(5)]
     assert result["displacement_score"] == 0.0

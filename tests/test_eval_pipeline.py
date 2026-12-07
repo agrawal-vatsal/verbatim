@@ -5,10 +5,12 @@ from typing import Any
 
 import pytest
 
-from evals import pipeline, synthesis
+from evals import pipeline
 from evals.harness import load_cases
-from tests.conftest import run_main
+from evals.synthesis import parse_citations
+from tests.conftest import cited, run_main
 from verbatim.reranker import RerankerResult
+from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 H = "HDFC_Bank"
 SCOPE: dict[str, Any] = {"company": H, "fy": "FY26", "quarter": "Q2"}
@@ -28,6 +30,8 @@ class FakeManager:
     extracted: dict[str, Any] | None = field(default_factory=lambda: {**SCOPE, "search_query": "nim margin"})
     candidates: list[dict[str, Any]] = field(default_factory=lambda: [_chunk(1), _chunk(2), _chunk(3)])
     answer: str = f"Margins were stable {_cite(3)}."
+    answerable: float | None = 0.9
+    ANSWERABLE_THRESHOLD: float = 0.5
     latencies: dict[str, int] = field(default_factory=lambda: {"stale": 1})
     calls: list[str] = field(default_factory=list)
 
@@ -45,9 +49,13 @@ class FakeManager:
         picked = list(reversed(candidates))[:2]
         return RerankerResult(chunks=picked, pre_ce_ids=[], post_ce_ids=[], displacement_score=0.3)
 
-    def _synthesize(self, user_input: str, chunks: list[dict[str, Any]]) -> str:
+    def _check_answerable(self, user_input: str, chunks: list[dict[str, Any]]) -> float | None:
+        self.calls.append("check_answerable")
+        return self.answerable
+
+    def _synthesize(self, user_input: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer:
         self.calls.append("synthesize")
-        return self.answer
+        return cited(self.answer)
 
 
 def _case(**overrides: Any) -> dict[str, Any]:
@@ -88,10 +96,13 @@ def test_chunks_in_scope_checks_only_non_null_fields() -> None:
 
 
 def test_citations_in_scope() -> None:
-    assert pipeline.citations_in_scope(f"x {_cite(1)} y [HDFC Bank, FY26, Q2, Page 2]", SCOPE) == 1.0
-    assert pipeline.citations_in_scope(f"x {_cite(1, quarter='Q1')}", SCOPE) == 0.0
-    assert pipeline.citations_in_scope("x [ICICI_Bank, FY26, Q2, Page 1]", SCOPE) == 0.0
-    assert pipeline.citations_in_scope("no citations", SCOPE) == 1.0
+    def scoped(text: str) -> float:
+        return pipeline.citations_in_scope(parse_citations(text)[0], SCOPE)
+
+    assert scoped(f"x {_cite(1)} y [HDFC Bank, FY26, Q2, Page 2]") == 1.0
+    assert scoped(f"x {_cite(1, quarter='Q1')}") == 0.0
+    assert scoped("x [ICICI_Bank, FY26, Q2, Page 1]") == 0.0
+    assert scoped("no citations") == 1.0
 
 
 # --- evaluate_case -----------------------------------------------------------------------
@@ -101,7 +112,7 @@ def test_full_run_passes_and_records_details() -> None:
     result = pipeline.evaluate_case(_case(), manager)
 
     assert result.passed, result.scores
-    assert manager.calls == ["extract", "retrieve", "rerank:nim margin", "synthesize"]
+    assert manager.calls == ["extract", "retrieve", "rerank:nim margin", "check_answerable", "synthesize"]
     assert result.scores["stop_stage_correct"] == 1.0
     assert result.scores["extraction_scope"] == 1.0
     assert result.details["final_sources"] == [[H, "FY26", "Q2", 3], [H, "FY26", "Q2", 2]]
@@ -125,7 +136,7 @@ def test_keyword_recall_is_soft() -> None:
         ({"answer": f"x {_cite(1)}"}, "citations_valid"),  # page 1 was retrieved but dropped by the reranker
         ({"answer": "Margins were stable."}, "citation_present"),
         ({"answer": "   "}, "answer_nonempty"),
-        ({"answer": synthesis.REFUSAL_TEXT}, "refusal_correct"),
+        ({"answer": REFUSAL_TEXT}, "refusal_correct"),
         ({"candidates": []}, "stop_stage_correct"),
         ({"extracted": None}, "stop_stage_correct"),
     ],
@@ -153,10 +164,26 @@ def test_expected_stop_at_retrieve_or_extract() -> None:
 
 def test_not_found_case() -> None:
     case = _case(expect_not_found=True, keywords=[])
-    refused = pipeline.evaluate_case(case, FakeManager(answer=synthesis.REFUSAL_TEXT))
+    refused = pipeline.evaluate_case(case, FakeManager(answer=REFUSAL_TEXT))
     assert refused.passed and "citation_present" not in refused.scores
     answered = pipeline.evaluate_case(case, FakeManager())
     assert not answered.passed and answered.scores["refusal_correct"] == 0.0
+
+
+def test_gate_refuses_like_the_pipeline_without_synthesizing() -> None:
+    manager = FakeManager(answerable=0.2)
+    result = pipeline.evaluate_case(_case(expect_not_found=True, keywords=[]), manager)
+
+    assert "synthesize" not in manager.calls
+    assert result.passed
+    assert (result.details["answer"], result.details["gated"]) == (REFUSAL_TEXT, True)
+    assert result.details["answerable_probability"] == 0.2
+
+
+def test_unknown_answerability_still_synthesizes() -> None:
+    manager = FakeManager(answerable=None)
+    result = pipeline.evaluate_case(_case(), manager)
+    assert manager.calls[-1] == "synthesize" and result.passed and result.details["gated"] is False
 
 
 # --- with the real ChatManager (fake dependencies) -------------------------------------------
@@ -182,8 +209,11 @@ class ChatDeps:
     def rerank(self, query: str, chunks: list[dict[str, Any]], top_n: int = 5) -> RerankerResult:
         return RerankerResult(chunks=chunks[:2], pre_ce_ids=[], post_ce_ids=[], displacement_score=0.0)
 
-    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str:
-        return f"Stable margins {_cite(chunks[0]['page_number'])}."
+    def answerable_probability(self, question: str, chunks: list[dict[str, Any]]) -> float:
+        return 0.9
+
+    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer:
+        return cited(f"Stable margins {_cite(chunks[0]['page_number'])}.")
 
 
 @pytest.fixture
@@ -191,7 +221,7 @@ def chat_deps(monkeypatch: pytest.MonkeyPatch) -> ChatDeps:
     deps = ChatDeps()
     for name in ("Database", "QueryProcessor", "LLMReranker", "Synthesizer"):
         monkeypatch.setattr(f"scripts.chat.{name}", lambda *_a, _d=deps, **_k: _d)
-    monkeypatch.setattr("scripts.chat.get_embeddings", lambda texts: [[0.1] for _ in texts])
+    monkeypatch.setattr("scripts.chat.embed_query", lambda text: [0.1])
     monkeypatch.setattr(pipeline, "Database", lambda: deps)
     return deps
 
@@ -202,7 +232,7 @@ def test_evaluate_case_with_real_chat_manager_never_logs(chat_deps: ChatDeps) ->
     result = pipeline.evaluate_case(_case(), ChatManager())
 
     assert result.passed, result.scores
-    assert set(result.details["latency_ms"]) == {"_extract", "_retrieve", "_rerank", "_synthesize"}
+    assert set(result.details["latency_ms"]) == {"_extract", "_retrieve", "_rerank", "_check_answerable", "_synthesize"}
     assert chat_deps.logged == []  # evals must not write to query_logs
 
 
@@ -234,10 +264,9 @@ def test_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
     assert pipeline.preflight() is None
 
 
-@pytest.mark.parametrize("missing", ["DATABASE_URL", "OPENAI_API_KEY", "GEMINI_API_KEY"])
-def test_main_requires_env(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
-    monkeypatch.delenv(missing)
-    with pytest.raises(SystemExit, match=missing):
+def test_main_requires_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL")
+    with pytest.raises(SystemExit, match="DATABASE_URL"):
         pipeline.main([])
 
 

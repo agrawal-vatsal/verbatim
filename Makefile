@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
-.PHONY: help install sync test test-integration coverage typecheck lint fix format check \
+.PHONY: help setup install models sync test test-integration coverage typecheck lint fix format check \
         db-up db-down db-init db-check stats chat download ingest clean \
-        eval eval-extraction eval-reranking eval-synthesis eval-pipeline
+        eval eval-extraction eval-reranking eval-synthesis eval-judge eval-pipeline
 
 RUN := uv run
 
@@ -10,9 +10,18 @@ help: ## List available commands
 
 # --- Setup -------------------------------------------------------------------
 
+setup: install db-up models ## Everything from a fresh clone: deps, Postgres, Ollama + models, transcripts, ingest
+	@echo "Waiting for Postgres..."
+	@for i in $$(seq 1 30); do $(RUN) python -m scripts.check_db >/dev/null 2>&1 && break; sleep 2; done
+	$(MAKE) db-init download ingest
+	@echo "✅ Setup done. Try: make chat"
+
+models: ## Install/start Ollama natively (it needs the Mac GPU) and pull every model the code uses
+	$(RUN) python -m scripts.setup_ollama
+
 install: ## First-time setup: exact locked deps + .env from template
 	uv sync --locked
-	@test -f .env || { cp .env.example .env; echo "Created .env from .env.example - fill in your API keys."; }
+	@test -f .env || { cp .env.example .env; echo "Created .env from .env.example (the defaults work with a local Ollama)."; }
 
 sync: ## Sync the env with pyproject.toml (updates uv.lock if needed)
 	uv sync
@@ -64,29 +73,32 @@ db-check: ## Verify DB connectivity
 stats: ## Show the observability dashboard
 	$(RUN) python -m scripts.stats
 
-chat: ## Interactive chat (paid: OpenAI + Gemini)
+chat: ## Interactive chat (local models via Ollama; writes query_logs)
 	$(RUN) python -m scripts.chat
 
 download: ## Download transcripts listed in manifest.json
 	$(RUN) python -m scripts.download_data
 
-ingest: ## Embed and load downloaded PDFs (paid: OpenAI)
+ingest: ## Embed (Ollama) and load downloaded PDFs
 	$(RUN) python -m scripts.ingest_all
 
-# --- Evals (real, paid LLM calls; never part of `check`) ----------------------
+# --- Evals (real local LLM calls via Ollama; never part of `check`) -----------
 
-eval: eval-extraction eval-reranking eval-synthesis ## Run all component evals (paid: OpenAI + Gemini)
+eval: eval-extraction eval-reranking eval-synthesis ## Run all component evals
 
-eval-extraction: ## Eval query extraction (paid: OpenAI)
+eval-extraction: ## Eval query extraction
 	$(RUN) python -m evals.extraction
 
-eval-reranking: ## Eval the Gemini reranker (paid: Gemini)
+eval-reranking: ## Eval the LLM reranker
 	$(RUN) python -m evals.reranking
 
-eval-synthesis: ## Eval cited answer synthesis (paid: OpenAI)
+eval-synthesis: ## Eval cited answer synthesis
 	$(RUN) python -m evals.synthesis
 
-eval-pipeline: ## End-to-end eval against the DB (paid; needs db-up + ingested data)
+eval-judge: ## Synthesis eval plus both judges (decision model + LLM judge, OLLAMA_JUDGE_MODEL)
+	$(RUN) python -m evals.synthesis --judge --llm-judge
+
+eval-pipeline: ## End-to-end eval against the DB (needs db-up + ingested data)
 	$(RUN) python -m evals.pipeline
 
 clean: ## Remove tool caches

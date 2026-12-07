@@ -11,6 +11,8 @@ from ollama import SystemOneContent, SystemOneNoulAnswer
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_CHAT_MODEL = "gemma4:12b"
+# Grades answers in the evals; must be a different model family from the chat model (see judge_model_name).
+DEFAULT_JUDGE_MODEL = "qwen3:8b"
 DEFAULT_NUM_CTX = 8192
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -54,6 +56,18 @@ def chat_model(
         reasoning=False,
         format=format,
     )
+
+
+def judge_model_name() -> str:
+    """The eval judge model. It must not share the chat model's family, or it would be grading its own answers."""
+    judge = local_model(os.getenv("OLLAMA_JUDGE_MODEL") or DEFAULT_JUDGE_MODEL)
+    chat = os.getenv("OLLAMA_MODEL") or DEFAULT_CHAT_MODEL
+    if judge.partition(":")[0] == chat.partition(":")[0]:
+        raise ValueError(
+            f"Judge model {judge!r} is from the same family as the chat model {chat!r}; "
+            "set OLLAMA_JUDGE_MODEL to a different family so the judge isn't grading its own answers"
+        )
+    return judge
 
 
 def _embedder() -> OllamaEmbeddings:

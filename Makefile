@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 .PHONY: help install sync test test-integration coverage typecheck lint fix format check \
         db-up db-down db-init db-check stats chat download ingest clean \
-        eval eval-extraction eval-reranking eval-synthesis eval-pipeline
+        eval eval-extraction eval-reranking eval-synthesis eval-judge eval-pipeline
 
 RUN := uv run
 
@@ -85,6 +85,9 @@ eval-reranking: ## Eval the LLM reranker
 
 eval-synthesis: ## Eval cited answer synthesis
 	$(RUN) python -m evals.synthesis
+
+eval-judge: ## Synthesis eval plus both judges (decision model + LLM judge, OLLAMA_JUDGE_MODEL)
+	$(RUN) python -m evals.synthesis --judge --llm-judge
 
 eval-pipeline: ## End-to-end eval against the DB (needs db-up + ingested data)
 	$(RUN) python -m evals.pipeline

@@ -79,7 +79,7 @@ graph TD
 | Query extraction | `gemma4:12b` via LangChain `ChatOllama` (JSON mode) |
 | Reranking | `gemma4:12b` (output constrained to a JSON index list) |
 | Synthesis | `gemma4:12b` |
-| Synthesis eval judge | `qwen3:8b` |
+| Eval judges | `autotrust-jev:9b` (faithfulness probability) and an LLM judge, `qwen3:8b` by default (`OLLAMA_JUDGE_MODEL`, must be a different family from the chat model) |
 | PDF parsing | pdfplumber + LangChain RecursiveCharacterTextSplitter |
 | Package manager | uv |
 | Type checking | mypy (strict) |
@@ -124,7 +124,7 @@ OLLAMA_NUM_CTX=8192
 brew services start ollama
 ollama pull gemma4:12b             # extraction, reranking, synthesis
 ollama pull qwen3-embedding:0.6b   # embeddings
-ollama pull qwen3:8b               # optional: judge for `make eval-synthesis --judge`
+ollama pull qwen3:8b               # optional: LLM judge for `make eval-judge`
 ```
 
 ### 3. Start PostgreSQL

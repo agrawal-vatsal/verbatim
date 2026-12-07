@@ -72,6 +72,34 @@ def test_rejects_ollama_cloud_models(monkeypatch: pytest.MonkeyPatch, name: str)
         llm.chat_model(temperature=0, max_tokens=64)
 
 
+def test_judge_defaults_to_a_different_family_than_the_chat_model() -> None:
+    assert llm.judge_model_name() == "qwen3:8b"
+
+
+def test_judge_model_can_be_overridden(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_JUDGE_MODEL", "llama3.1:8b")
+    assert llm.judge_model_name() == "llama3.1:8b"
+
+
+@pytest.mark.parametrize(
+    ("chat", "judge"),
+    [(None, "gemma4:27b"), (None, "gemma4"), ("qwen3:14b", None), ("llama3.1:8b", "llama3.1:70b")],
+)
+def test_judge_from_the_chat_models_family_is_refused(monkeypatch: pytest.MonkeyPatch, chat: str | None, judge: str | None) -> None:
+    if chat:
+        monkeypatch.setenv("OLLAMA_MODEL", chat)
+    if judge:
+        monkeypatch.setenv("OLLAMA_JUDGE_MODEL", judge)
+    with pytest.raises(ValueError, match="same family as the chat model"):
+        llm.judge_model_name()
+
+
+def test_judge_cannot_be_a_cloud_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_JUDGE_MODEL", "gpt-oss:120b-cloud")
+    with pytest.raises(ValueError, match="cloud model"):
+        llm.judge_model_name()
+
+
 def test_embed_documents_sends_text_unchanged(fake_embeddings: list[FakeEmbeddings]) -> None:
     assert llm.embed_documents(["abc", "de"]) == [[3.0], [2.0]]
     (embedder,) = fake_embeddings

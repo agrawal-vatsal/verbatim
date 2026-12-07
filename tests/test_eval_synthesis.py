@@ -252,6 +252,62 @@ def test_judge_error_is_recorded_not_fatal() -> None:
     assert result.details["judge_error"] == "RuntimeError: judge down"
 
 
+GOOD_VERDICT = {"faithful": True, "answers_question": True, "unsupported_claims": []}
+BAD_VERDICT = {"faithful": False, "answers_question": False, "unsupported_claims": ["NIM will reach 5%"]}
+
+
+@pytest.mark.parametrize(("verdict", "score"), [(GOOD_VERDICT, 1.0), (BAD_VERDICT, 0.0)])
+def test_llm_judge_scores_are_informational(verdict: dict[str, Any], score: float) -> None:
+    result = synthesis.evaluate_case(_case(), FixedSynth(f"NIM was 3.27% {NIM_CITE}."), llm_judge=lambda q, c, a: verdict)
+    assert result.scores["llm_judge_faithful"] == score
+    assert result.scores["llm_judge_answers_question"] == score
+    assert result.details["llm_judge_unsupported_claims"] == verdict["unsupported_claims"]
+    assert result.passed  # the judge never changes pass/fail
+
+
+def test_llm_judge_skips_refusals() -> None:
+    def unexpected(q: str, c: str, a: str) -> dict[str, Any]:
+        raise AssertionError("a refusal has nothing to grade")
+
+    case = _case(id="r", expect="refuse", required_sources=[], keywords=[])
+    result = synthesis.evaluate_case(case, FixedSynth(REFUSAL_TEXT), llm_judge=unexpected)
+    assert result.passed and "llm_judge_faithful" not in result.scores
+
+
+def test_llm_judge_error_is_recorded_not_fatal() -> None:
+    def broken(q: str, c: str, a: str) -> dict[str, Any]:
+        raise RuntimeError("judge down")
+
+    result = synthesis.evaluate_case(_case(), FixedSynth(f"NIM was 3.27% {NIM_CITE}."), llm_judge=broken)
+    assert result.passed and "llm_judge_faithful" not in result.scores
+    assert result.details["llm_judge_error"] == "RuntimeError: judge down"
+
+
+def test_llm_judge_sends_question_context_and_answer_through_the_real_prompt() -> None:
+    model = RecordingChatModel(responses=[json.dumps(BAD_VERDICT)])
+    judge = synthesis.make_llm_judge(model)
+
+    assert judge("NIM?", "CTX-TEXT", "ANSWER-TEXT") == BAD_VERDICT
+    (system,) = model.seen[0]
+    assert "CTX-TEXT" in system.content and "QUESTION: NIM?" in system.content
+    assert "ANSWER TO GRADE: ANSWER-TEXT" in system.content
+
+
+def test_build_llm_judge_uses_the_judge_model_with_a_constrained_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[dict[str, Any]] = []
+
+    def factory(**kwargs: Any) -> RecordingChatModel:
+        created.append(kwargs)
+        return RecordingChatModel(responses=[json.dumps(GOOD_VERDICT)])
+
+    monkeypatch.setattr("verbatim.llm.ChatOllama", factory)
+    name, judge = synthesis.build_llm_judge()
+
+    assert name == "qwen3:8b"
+    assert (created[0]["model"], created[0]["temperature"], created[0]["format"]) == ("qwen3:8b", 0, synthesis.LLM_JUDGE_SCHEMA)
+    assert judge("q", "c", "a") == GOOD_VERDICT
+
+
 # --- main --------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -301,6 +357,21 @@ def test_main_with_judge(
     assert f"with {DECISION_MODEL} judge" in capsys.readouterr().out
     (report,) = results.glob("*_synthesis.json")
     assert json.loads(report.read_text())["summary"]["scores"]["judge_faithful"] == 0.75
+
+
+def test_main_with_llm_judge(
+    eval_dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    datasets, results = eval_dirs
+    _write_cases(datasets, [_case(id="a")])
+    monkeypatch.setattr(synthesis, "Synthesizer", lambda: FixedSynth(f"NIM was 3.27% {NIM_CITE}."))
+    monkeypatch.setattr(synthesis, "build_llm_judge", lambda: ("judge-x", lambda q, c, a: BAD_VERDICT))
+
+    assert synthesis.main(["--llm-judge"]) == 0
+    assert "with judge-x LLM judge" in capsys.readouterr().out
+    (report,) = results.glob("*_synthesis.json")
+    summary = json.loads(report.read_text())["summary"]
+    assert summary["pass_rate"] == 1.0 and summary["scores"]["llm_judge_faithful"] == 0.0
 
 
 # --- the real dataset ------------------------------------------------------------------------

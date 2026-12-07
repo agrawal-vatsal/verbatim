@@ -22,7 +22,7 @@ dotenv.load_dotenv = lambda *args, **kwargs: False
 
 os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:1/test")
 # Tests assert verbatim.llm's defaults, so a developer's OLLAMA_* shell settings must not leak in.
-for _name in ("OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_NUM_CTX"):
+for _name in ("OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_NUM_CTX", "OLLAMA_JUDGE_MODEL"):
     os.environ.pop(_name, None)
 
 

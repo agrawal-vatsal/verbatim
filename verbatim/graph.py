@@ -31,8 +31,19 @@ with warnings.catch_warnings():
 StopStage = Literal["extract", "retrieve"]
 
 
+class Turn(TypedDict):
+    """One finished exchange in a conversation, kept so later questions can build on it."""
+
+    question: str
+    extracted: dict[str, Any] | None  # None when extraction stopped the run
+    answer: str                       # what the user was shown: an answer, a refusal or why the run stopped
+    sources: list[dict[str, Any]]     # the chunks the answer used; empty when there was no answer
+
+
 class PipelineState(TypedDict, total=False):
     question: str
+    # Earlier turns of the conversation, oldest first; empty for the first question.
+    history: list[Turn]
     extracted: dict[str, Any] | None
     candidates: list[dict[str, Any]]
     rerank: RerankerResult
@@ -129,10 +140,10 @@ def build_pipeline_graph(
     return graph.compile()
 
 
-def run_graph(graph: PipelineGraph, question: str) -> PipelineState:
-    """Run the pipeline for one question. Every call starts from a fresh state."""
+def run_graph(graph: PipelineGraph, question: str, history: list[Turn]) -> PipelineState:
+    """Run the pipeline for one question. Each call starts from a fresh state; only `history` carries over."""
     # invoke() is typed as returning dict[str, Any]; the graph's output schema is PipelineState.
-    return cast(PipelineState, graph.invoke({"question": question}))
+    return cast(PipelineState, graph.invoke({"question": question, "history": history}))
 
 
 def _extracted(state: PipelineState) -> dict[str, Any]:

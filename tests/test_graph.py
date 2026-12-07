@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from verbatim.graph import PipelineGraph, PipelineState, _extracted, build_pipeline_graph, gate_passes, run_graph
+from verbatim.graph import PipelineGraph, PipelineState, Turn, _extracted, build_pipeline_graph, gate_passes, run_graph
 from verbatim.reranker import RerankerResult
 from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
@@ -55,7 +55,7 @@ class Stages:
         )
 
     def run(self, question: str = "What about NIM?") -> PipelineState:
-        return run_graph(self.graph(), question)
+        return run_graph(self.graph(), question, [])
 
     @property
     def order(self) -> list[str]:
@@ -156,13 +156,19 @@ def test_graph_shape() -> None:
 def test_each_run_starts_from_fresh_state() -> None:
     stages = Stages()
     graph = stages.graph()
-    run_graph(graph, "first")
+    run_graph(graph, "first", [])
     stages.extracted = None
 
-    second = run_graph(graph, "second")
+    second = run_graph(graph, "second", [])
 
     assert second["stopped_at"] == "extract"
     assert "answer" not in second and "candidates" not in second
+
+
+def test_history_is_part_of_the_run_state() -> None:
+    history = [Turn(question="earlier?", extracted=dict(EXTRACTED), answer="earlier answer", sources=[])]
+    state = run_graph(Stages().graph(), "What about NIM?", history)
+    assert state["history"] == history
 
 
 def test_extracted_guard() -> None:

@@ -263,6 +263,55 @@ def test_run_pipeline_answers_when_answerability_check_fails(
     assert fakes.logged[0]["answerable_probability"] is None
 
 
+# --- conversation history ---------------------------------------------------------
+
+def test_each_question_sees_the_earlier_turns(fakes: Fakes) -> None:
+    manager = chat.ChatManager()
+    first = manager.run_pipeline("What about NIM?")
+    second = manager.run_pipeline("And deposits?")
+
+    assert first["history"] == []
+    assert second["history"] == [{
+        "question": "What about NIM?",
+        "extracted": EXTRACTED,
+        "answer": "the answer",
+        "sources": [CANDIDATES[2], CANDIDATES[1]],
+    }]
+
+
+def test_refusals_and_early_stops_are_kept_with_what_the_user_was_shown(fakes: Fakes) -> None:
+    manager = chat.ChatManager()
+    fakes.extracted = {"company": None}
+    manager.run_pipeline("What about deposits?")
+    fakes.extracted, fakes.candidates = dict(EXTRACTED), []
+    manager.run_pipeline("HDFC Bank, deposits in FY26 Q2")
+    fakes.candidates, fakes.answerable = list(CANDIDATES), 0.01
+    manager.run_pipeline("And dividends?")
+
+    assert [(t["extracted"], t["answer"], t["sources"]) for t in manager.history] == [
+        (None, "Specify a company. Options: HDFC_Bank, Infosys", []),
+        (EXTRACTED, "No relevant data found.", []),
+        (EXTRACTED, REFUSAL_TEXT, []),
+    ]
+
+
+def test_history_keeps_only_the_latest_turns(fakes: Fakes) -> None:
+    manager = chat.ChatManager()
+    for i in range(chat.ChatManager.HISTORY_TURNS + 2):
+        manager.run_pipeline(f"question {i}")
+
+    state = manager.run_pipeline("latest")
+
+    assert [t["question"] for t in state["history"]] == [f"question {i}" for i in range(2, 7)]
+
+
+def test_reset_starts_a_new_conversation(fakes: Fakes) -> None:
+    manager = chat.ChatManager()
+    manager.run_pipeline("What about NIM?")
+    manager.reset()
+    assert manager.run_pipeline("And deposits?")["history"] == []
+
+
 def test_log_interaction_with_no_chunks_logs_null_top_score(fakes: Fakes) -> None:
     chat.ChatManager()._log_interaction("q", EXTRACTED, [], [], [], 0.0, None)
     assert fakes.logged[0]["top_distance"] is None
@@ -315,3 +364,13 @@ def test_main_loop_survives_a_failed_question(
     assert "Couldn't answer that: ValueError: bad JSON from model" in out
     assert [q for q, _ in main_fakes.synth_calls] == ["first?", "second?"]
     assert "the answer" in out
+
+
+def test_main_loop_reset_command_clears_history(
+    main_fakes: Fakes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("builtins.input", _scripted_input(["first?", "RESET", "second?", "exit"]))
+    manager = run_main("scripts.chat")["manager"]
+    assert "Started a new conversation" in capsys.readouterr().out
+    assert [t["question"] for t in manager.history] == ["second?"]
+    assert [q for q, _ in main_fakes.synth_calls] == ["first?", "second?"]

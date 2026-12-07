@@ -1,12 +1,13 @@
 import functools
 import time
+from collections import deque
 from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
 
 from dotenv import load_dotenv
 
 # Project Imports
 from verbatim.db import Database
-from verbatim.graph import PipelineState, build_pipeline_graph, run_graph
+from verbatim.graph import PipelineState, Turn, build_pipeline_graph, run_graph
 from verbatim.llm import embed_query
 from verbatim.processor import QueryProcessor
 from verbatim.reranker import LLMReranker, RerankerResult
@@ -64,6 +65,9 @@ class ChatManager:
     # a wrong pass still reaches the synthesis prompt's own refusal rule.
     ANSWERABLE_THRESHOLD: float = 0.3
 
+    # How many earlier turns a question can build on.
+    HISTORY_TURNS: int = 5
+
     # ---------------------------------------------------------
 
     def __init__(self) -> None:
@@ -73,6 +77,9 @@ class ChatManager:
         self.synthesizer: Synthesizer = Synthesizer()
         self.latencies: Dict[str, int] = {}
         self.search_stats: Dict[str, int] = {}
+        self.history: deque[Turn] = deque(maxlen=self.HISTORY_TURNS)
+        # Why the current run stopped early, shown to the user and kept in history; empty otherwise.
+        self.stop_reason: str = ""
         self.graph = build_pipeline_graph(
             extract=self._extract,
             retrieve=self._retrieve,
@@ -91,14 +98,18 @@ class ChatManager:
         company: Optional[str] = extracted.get("company")
         if not company or company == "null":
             valid: str = ", ".join(self.db.get_unique_companies())
-            print(f"❌ Error: Specify a company. Options: {valid}")
+            self._stop(f"Specify a company. Options: {valid}")
             return None
 
         if extracted.get("quarter") and not extracted.get("fy"):
-            print("❌ Error: Please provide the Financial Year (FY) for that quarter.")
+            self._stop("Please provide the Financial Year (FY) for that quarter.")
             return None
 
         return extracted
+
+    def _stop(self, reason: str) -> None:
+        self.stop_reason = reason
+        print(f"❌ Error: {reason}")
 
     @track_latency
     def _retrieve(self, extracted: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -211,15 +222,28 @@ class ChatManager:
     def run_pipeline(self, user_input: str) -> PipelineState:
         """Main Orchestrator: runs the LangGraph pipeline (verbatim/graph.py) and shows the result."""
         self.latencies = {}
+        self.stop_reason = ""
 
-        state = run_graph(self.graph, user_input)
+        state = run_graph(self.graph, user_input, list(self.history))
 
         if state.get("stopped_at") == "retrieve":
-            print("⚠️ No relevant data found.")
+            self.stop_reason = "No relevant data found."
+            print(f"⚠️ {self.stop_reason}")
         extracted = state.get("extracted")
         if "answer" in state and extracted is not None:
             self._display_result(state["answer"], extracted, state.get("sources", []))
+
+        self.history.append(Turn(
+            question=user_input,
+            extracted=extracted,
+            answer=state.get("answer", self.stop_reason),
+            sources=state.get("sources", []),
+        ))
         return state
+
+    def reset(self) -> None:
+        """Start a new conversation: later questions no longer build on earlier ones."""
+        self.history.clear()
 
 
 if __name__ == "__main__":
@@ -229,7 +253,10 @@ if __name__ == "__main__":
             prompt: str = input("💬 Question: ").strip()
             if prompt.lower() in ['exit', 'quit']:
                 break
-            if prompt:
+            if prompt.lower() == 'reset':
+                manager.reset()
+                print("🧹 Started a new conversation.")
+            elif prompt:
                 manager.run_pipeline(prompt)
         except (KeyboardInterrupt, EOFError):
             break

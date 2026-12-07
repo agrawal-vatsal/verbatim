@@ -191,7 +191,7 @@ Ingestion is idempotent — re-running it skips any transcripts already in the d
 uv run python -m scripts.chat
 ```
 
-Type your question at the prompt. Type `exit` or `quit` to stop.
+Type your question at the prompt. Type `reset` to start a new conversation, or `exit` or `quit` to stop.
 
 ## Adding your own transcripts
 

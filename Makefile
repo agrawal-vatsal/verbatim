@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install sync test test-integration coverage typecheck lint fix format check \
+.PHONY: help setup install models sync test test-integration coverage typecheck lint fix format check \
         db-up db-down db-init db-check stats chat download ingest clean \
         eval eval-extraction eval-reranking eval-synthesis eval-judge eval-pipeline
 
@@ -9,6 +9,15 @@ help: ## List available commands
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-17s\033[0m %s\n", $$1, $$2}'
 
 # --- Setup -------------------------------------------------------------------
+
+setup: install db-up models ## Everything from a fresh clone: deps, Postgres, Ollama + models, transcripts, ingest
+	@echo "Waiting for Postgres..."
+	@for i in $$(seq 1 30); do $(RUN) python -m scripts.check_db >/dev/null 2>&1 && break; sleep 2; done
+	$(MAKE) db-init download ingest
+	@echo "✅ Setup done. Try: make chat"
+
+models: ## Install/start Ollama natively (it needs the Mac GPU) and pull every model the code uses
+	$(RUN) python -m scripts.setup_ollama
 
 install: ## First-time setup: exact locked deps + .env from template
 	uv sync --locked

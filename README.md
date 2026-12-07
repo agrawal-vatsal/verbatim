@@ -86,26 +86,37 @@ graph TD
 
 ## Prerequisites
 
-- Python 3.13+
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
-- [Docker](https://docs.docker.com/get-docker/) (for PostgreSQL)
-- [Ollama](https://ollama.com/download), with about 10 GB free for models (`brew install ollama`)
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) (it installs Python 3.13 for you)
+- [Docker](https://docs.docker.com/get-docker/), running (for PostgreSQL)
+- On macOS, [Homebrew](https://brew.sh), so setup can install Ollama. On Linux, install [Ollama](https://ollama.com/download) yourself.
+- About 30 GB free disk (the models take about 25 GB)
+
+Ollama runs natively, not in Docker: Docker on a Mac can't use the Apple GPU, and the models would be CPU-only.
 
 ## Setup
+
+### Quick start
+
+```bash
+git clone https://github.com/agrawal-vatsal/verbatim.git
+cd verbatim
+make setup
+make chat
+```
+
+`make setup` does everything the steps below describe: installs Python dependencies, creates `.env`, starts Postgres, applies migrations, installs and starts Ollama, pulls every model the code uses, downloads the transcripts and ingests them. It's safe to re-run; each step skips what's already done. The first run downloads about 25 GB of models.
+
+The steps below are the same thing done by hand.
 
 ### 1. Clone and install dependencies
 
 ```bash
 git clone https://github.com/agrawal-vatsal/verbatim.git
 cd verbatim
-uv sync
+make install      # uv sync --locked, and .env from .env.example
 ```
 
 ### 2. Configure environment variables
-
-```bash
-cp .env.example .env
-```
 
 No API keys are needed. The defaults in `.env.example` work as they are:
 
@@ -114,18 +125,27 @@ DATABASE_URL=postgresql://user:user@localhost:5433/verbatim
 OLLAMA_BASE_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=gemma4:12b
 OLLAMA_NUM_CTX=8192
+OLLAMA_JUDGE_MODEL=qwen3:8b
 ```
 
-`OLLAMA_BASE_URL` must point at this machine, and Ollama's `-cloud` models are refused. The embedding model is fixed in `verbatim/llm.py` because changing it needs a migration and a re-ingest.
+`OLLAMA_BASE_URL` must point at this machine, and Ollama's `-cloud` models are refused. `OLLAMA_JUDGE_MODEL` must be a different model family from `OLLAMA_MODEL`. The embedding model is fixed in `verbatim/llm.py` because changing it needs a migration and a re-ingest.
 
-### 2b. Start Ollama and pull the models
+### 2b. Install Ollama and pull the models
 
 ```bash
-brew services start ollama
-ollama pull gemma4:12b             # extraction, reranking, synthesis
-ollama pull qwen3-embedding:0.6b   # embeddings
-ollama pull qwen3:8b               # optional: LLM judge for `make eval-judge`
+make models
 ```
+
+This installs Ollama with Homebrew if it's missing (or upgrades it below 0.40.15), starts it, and pulls whatever is missing of:
+
+| Model | Used for |
+|---|---|
+| `gemma4:12b` | extraction, reranking, synthesis |
+| `qwen3-embedding:0.6b` | embeddings |
+| `autotrust-jev:9b` | the answerability gate and the `--judge` eval score |
+| `qwen3:8b` | the LLM judge in `make eval-judge` |
+
+The list comes from `verbatim/llm.py`, so it always matches what the code uses.
 
 ### 3. Start PostgreSQL
 

@@ -19,12 +19,17 @@ class FakeOllama:
 
     installed: list[str] = field(default_factory=list)
     down_checks: int = 0
+    pulled: list[str] = field(default_factory=list)
 
     def list(self) -> SimpleNamespace:
         if self.down_checks:
             self.down_checks -= 1
             raise ConnectionError("connection refused")
         return SimpleNamespace(models=[SimpleNamespace(model=m) for m in self.installed])
+
+    def pull(self, name: str) -> None:
+        self.pulled.append(name)
+        self.installed.append(name)
 
 
 @dataclass
@@ -156,10 +161,38 @@ def test_bad_model_settings_fail_before_installing_anything(machine: Machine, mo
     assert machine.commands == []
 
 
-def test_remote_ollama_is_not_set_up_on_this_machine(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def remote(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://gpu-box:11434")
-    with pytest.raises(SystemExit, match="not this machine.*gemma4:12b, qwen3-embedding:0.6b, autotrust-jev:9b"):
-        setup_ollama.main()
+
+
+@pytest.mark.usefixtures("remote")
+def test_remote_ollama_gets_missing_models_and_nothing_is_installed_here(
+    machine: Machine, server: FakeOllama, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.installed = ["gemma4:12b"]
+    setup_ollama.main()
+    assert server.pulled == ["qwen3-embedding:0.6b", "autotrust-jev:9b"]
+    assert machine.commands == [] and machine.spawned == []
+    assert "The Ollama at http://gpu-box:11434 has every model" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("remote")
+def test_ready_remote_ollama_is_left_alone(machine: Machine, server: FakeOllama) -> None:
+    server.installed = list(ALL_MODELS)
+    setup_ollama.main()
+    assert server.pulled == [] and machine.commands == []
+
+
+@pytest.mark.usefixtures("remote")
+def test_unreachable_remote_ollama_explains_and_lets_setup_continue(
+    machine: Machine, server: FakeOllama, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.down_checks = 1
+    setup_ollama.main()  # returns instead of raising SystemExit, so make setup goes on to db-init and ingest
+    out = capsys.readouterr().out
+    assert "Couldn't check the models on http://gpu-box:11434 (ConnectionError: connection refused)" in out
+    assert "gemma4:12b, qwen3-embedding:0.6b, autotrust-jev:9b" in out
     assert machine.commands == []
 
 

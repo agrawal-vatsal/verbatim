@@ -135,7 +135,9 @@ OLLAMA_NUM_CTX=8192
 make models
 ```
 
-This installs Ollama with Homebrew if it's missing (or upgrades it below 0.40.15), starts it, and pulls whatever is missing of:
+This installs Ollama with Homebrew if it's missing (or upgrades it below 0.40.15), starts it, and pulls whatever is missing of the models below. When `OLLAMA_BASE_URL` points at another machine, nothing is installed here: it pulls the missing models on that server, or, if it can't reach the server, lists them for you to pull there and lets `make setup` carry on.
+
+The models:
 
 | Model | Used for |
 |---|---|

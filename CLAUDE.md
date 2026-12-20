@@ -14,7 +14,7 @@ Use the Makefile; `make` on its own lists every target.
 
 `.claude/settings.json` (tracked) holds only the shared hooks. Permission rules are personal: keep them in `.claude/settings.local.json`, which git ignores.
 - `make lint` / `make fix`: ruff, with rules configured in `pyproject.toml`. The code isn't ruff-formatted, so don't run `make format` unless asked; it rewrites most files.
-- `make setup`: everything from a fresh clone (deps, Postgres, Ollama + models, download, ingest); safe to re-run. `make models` alone installs/starts Ollama natively (local `OLLAMA_BASE_URL` only) and pulls every model `verbatim/llm.py` uses (`scripts/setup_ollama.py`). Ollama stays out of Docker: Docker on a Mac can't use the Apple GPU.
+- `make setup`: everything from a fresh clone (deps, Postgres, Ollama + models, download, ingest); safe to re-run. `make models` alone installs/starts Ollama natively and pulls every model `verbatim/llm.py` uses (`scripts/setup_ollama.py`). With a remote `OLLAMA_BASE_URL` it installs nothing and pulls the missing models on that server; if the server is unreachable it prints the list and exits 0, so `make setup` continues. Ollama stays out of Docker: Docker on a Mac can't use the Apple GPU.
 - `make install` (first time, locked deps + `.env` from the template) / `make sync` (after editing dependencies)
 - `make db-up` (pgvector on host port **5433**), `make db-init` (pgvector extension + migrations), `make db-check`, `make stats`
 - `make chat`, `make download`, `make ingest`: see "Cost and side effects" below
@@ -55,7 +55,7 @@ By default every model runs in Ollama on this machine, so nothing costs money, b
 - `make db-init` / `scripts.migrate`: re-applies every migration to the DB. Migration 0008 empties `transcript_chunks` when the embedding column is not yet 1024-dim.
 - `make eval*` / `python -m evals.*`: one or more local LLM calls per eval case
 
-**Ollama only.** `verbatim/llm.py` builds every model: chat via `chat_model()`, embeddings via `embed_documents()` / `embed_query()`, all from the Ollama at `OLLAMA_BASE_URL` (localhost by default; any server is allowed). It refuses Ollama `-cloud` models. `make models` only sets up a local Ollama and stops when the URL points elsewhere. Ruff's `banned-api` rule (TID251, in `pyproject.toml`) rejects imports of cloud model SDKs (`openai`, `langchain_openai`, `google.genai`, ...).
+**Ollama only.** `verbatim/llm.py` builds every model: chat via `chat_model()`, embeddings via `embed_documents()` / `embed_query()`, all from the Ollama at `OLLAMA_BASE_URL` (localhost by default; any server is allowed). It refuses Ollama `-cloud` models. `make models` installs Ollama only on this machine; for a remote URL it only pulls models on that server. Ruff's `banned-api` rule (TID251, in `pyproject.toml`) rejects imports of cloud model SDKs (`openai`, `langchain_openai`, `google.genai`, ...).
 
 ## Architecture
 

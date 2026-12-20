@@ -44,6 +44,13 @@ def format_sources(chunks: List[Dict[str, Any]]) -> str:
     )
 
 
+def format_scope(extracted: Dict[str, Any]) -> str:
+    """The filters a question ran with, e.g. "HDFC Bank FY26 Q2" or "Infosys, all periods"."""
+    company = str(extracted.get("company") or "Unknown").replace("_", " ")
+    period = " ".join(p for p in (extracted.get("fy"), extracted.get("quarter")) if p)
+    return f"{company} {period}" if period else f"{company}, all periods"
+
+
 class ChatManager:
     CANDIDATE_POOL: int = 20
     FINAL_TOP_K: int = 5
@@ -192,11 +199,8 @@ class ChatManager:
             print(f"⚠️ Telemetry logging failed: {e}")
 
     def _display_result(self, answer: str, extracted: Dict[str, Any], sources: List[Dict[str, Any]]) -> None:
-        company: str = cast(str, extracted.get('company', 'Unknown'))
-        fy: str = cast(str, extracted.get('fy', 'All Time'))
-
         print(f"\n{'=' * 15} VERBATIM RESPONSE {'=' * 15}")
-        print(f"Context: {company} | {fy}")
+        print(f"Context: {format_scope(extracted)}")
         print("-" * 50)
         print(answer)
         if sources:
@@ -208,14 +212,19 @@ class ChatManager:
         self.latencies = {}
         self.stop_reason = ""
 
-        state = run_graph(self.graph, user_input, list(self.history))
+        try:
+            state = run_graph(self.graph, user_input, list(self.history))
+        except Exception:
+            # The failed turn's scope is lost with it, so a follow-up would resolve against an older turn.
+            self.reset()
+            raise
 
         extracted = state.get("extracted")
         if extracted is not None and extracted["question"].strip() != user_input.strip():
             print(f"🔎 Interpreted as: {extracted['question']}")
-        if state.get("stopped_at") == "retrieve":
+        if state.get("stopped_at") == "retrieve" and extracted is not None:
             self.stop_reason = "No relevant data found."
-            print(f"⚠️ {self.stop_reason}")
+            print(f"⚠️ {self.stop_reason} Searched: {format_scope(extracted)}")
         if "answer" in state and extracted is not None:
             self._display_result(state["answer"], extracted, state.get("sources", []))
 
@@ -249,3 +258,4 @@ if __name__ == "__main__":
         except Exception as e:
             # One failed question (e.g. a malformed model reply) shouldn't end the session.
             print(f"❌ Couldn't answer that: {type(e).__name__}: {e}")
+            print("🧹 Started a new conversation, so ask your next question in full.")

@@ -184,7 +184,7 @@ def test_run_pipeline_happy_path(fakes: Fakes, capsys: pytest.CaptureFixture[str
 
     out = capsys.readouterr().out
     assert "VERBATIM RESPONSE" in out
-    assert "Context: HDFC_Bank | FY26" in out
+    assert "Context: HDFC Bank FY26 Q2" in out
     assert "the answer" in out
     assert "the answer\n\nSources: HDFC Bank FY26 Q2 (p. 7, 9)" in out  # citations stay out of the text
 
@@ -322,8 +322,34 @@ def test_interpretation_is_shown_before_a_stop(fakes: Fakes, capsys: pytest.Capt
     fakes.extracted, fakes.candidates = {**EXTRACTED, "question": "What did HDFC Bank say about capex?"}, []
     chat.ChatManager().run_pipeline("capex?")
     assert capsys.readouterr().out == (
-        "🔎 Interpreted as: What did HDFC Bank say about capex?\n⚠️ No relevant data found.\n"
+        "🔎 Interpreted as: What did HDFC Bank say about capex?\n⚠️ No relevant data found. Searched: HDFC Bank FY26 Q2\n"
     )
+
+
+@pytest.mark.parametrize("fy, quarter, scope", [
+    ("FY26", "Q2", "Infosys FY26 Q2"),
+    ("FY25", None, "Infosys FY25"),
+    (None, None, "Infosys, all periods"),
+])
+def test_format_scope(fy: str | None, quarter: str | None, scope: str) -> None:
+    assert chat.format_scope({"company": "Infosys", "fy": fy, "quarter": quarter}) == scope
+
+
+def test_a_search_with_no_period_says_so_when_nothing_is_found(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
+    fakes.extracted, fakes.candidates = {**EXTRACTED, "company": "Infosys", "fy": None, "quarter": None}, []
+    chat.ChatManager().run_pipeline("What did Infosys say about attrition?")
+    assert capsys.readouterr().out == "⚠️ No relevant data found. Searched: Infosys, all periods\n"
+
+
+def test_a_failed_question_starts_a_new_conversation(fakes: Fakes) -> None:
+    manager = chat.ChatManager()
+    manager.run_pipeline("What did HDFC Bank say about NIM in Q2 FY26?")
+    fakes.synth_errors = [ValueError("bad JSON from model")]
+    with pytest.raises(ValueError):
+        manager.run_pipeline("What did ICICI Bank say about NIM in Q1 FY26?")
+
+    # Without the failed ICICI turn, "And deposits?" must not resolve against the HDFC turn.
+    assert manager.run_pipeline("And deposits?")["history"] == []
 
 
 def test_history_keeps_only_the_latest_turns(fakes: Fakes) -> None:
@@ -393,6 +419,7 @@ def test_main_loop_survives_a_failed_question(
     run_main("scripts.chat")
     out = capsys.readouterr().out
     assert "Couldn't answer that: ValueError: bad JSON from model" in out
+    assert "Started a new conversation" in out
     assert [q for q, _ in main_fakes.synth_calls] == ["first?", "second?"]
     assert "the answer" in out
 

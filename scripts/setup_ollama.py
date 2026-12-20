@@ -1,5 +1,7 @@
 """Install and start Ollama, then pull every model Verbatim uses. Safe to re-run: it only does what's missing.
 
+When OLLAMA_BASE_URL points at another machine, nothing is installed here: missing models are pulled on that server.
+
 The model list comes from verbatim.llm, so it always matches what the code calls.
 
 Run: make models
@@ -11,6 +13,7 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 import ollama
@@ -82,26 +85,42 @@ def ensure_running(client: ollama.Client) -> None:
         time.sleep(1)
 
 
-def pull_missing(client: ollama.Client, models: list[str]) -> None:
+def _pull_with_cli(name: str) -> None:
+    subprocess.run(["ollama", "pull", name], check=True)  # shows download progress
+
+
+def pull_missing(client: ollama.Client, models: list[str], pull: Callable[[str], object] = _pull_with_cli) -> None:
     installed = {m.model for m in client.list().models}
     for name in models:
         if name in installed or f"{name}:latest" in installed:
             print(f"✓ {name}")
             continue
         print(f"Pulling {name} (one-time download)...")
-        subprocess.run(["ollama", "pull", name], check=True)
+        pull(name)
+
+
+def set_up_remote(client: ollama.Client, models: list[str]) -> None:
+    """Ollama on another machine: install nothing here, but pull missing models on that server.
+
+    Never fails, so `make setup` still migrates the DB and ingests when the server is unreachable.
+    """
+    try:
+        pull_missing(client, models, pull=client.pull)
+    except Exception as e:  # noqa: BLE001 - any failure leaves the models to be pulled on that server by hand
+        print(f"⚠️ Couldn't check the models on {base_url()} ({type(e).__name__}: {e}). "
+              f"On that server, run `ollama pull` for: {', '.join(models)}")
+        return
+    print(f"✅ The Ollama at {base_url()} has every model Verbatim uses.")
 
 
 def main() -> None:
     load_dotenv()
     models = required_models()  # validates the model settings before installing anything
-    if urlparse(base_url()).hostname not in LOCAL_HOSTS:
-        raise SystemExit(
-            f"OLLAMA_BASE_URL is {base_url()}, not this machine. `make models` installs Ollama here; "
-            f"on that server, pull these models instead: {', '.join(models)}"
-        )
-    ensure_installed()
     client = ollama.Client(host=base_url())
+    if urlparse(base_url()).hostname not in LOCAL_HOSTS:
+        set_up_remote(client, models)
+        return
+    ensure_installed()
     ensure_running(client)
     pull_missing(client, models)
     print(f"✅ Ollama is running at {base_url()} with every model Verbatim uses.")

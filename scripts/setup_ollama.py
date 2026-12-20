@@ -11,20 +11,22 @@ import re
 import shutil
 import subprocess
 import time
+from urllib.parse import urlparse
 
 import ollama
 from dotenv import load_dotenv
 
-from verbatim.llm import DECISION_MODEL, DEFAULT_CHAT_MODEL, EMBED_MODEL, base_url, judge_model_name, local_model
+from verbatim.llm import DECISION_MODEL, DEFAULT_CHAT_MODEL, EMBED_MODEL, base_url, local_model
 
 # autotrust-jev needs this Ollama version or newer (`ollama show autotrust-jev:9b` lists it under "requires").
 MIN_VERSION = (0, 40, 15)
 SERVER_WAIT_S = 30
 DOWNLOAD_URL = "https://ollama.com/download"
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def required_models() -> list[str]:
-    return [local_model(os.getenv("OLLAMA_MODEL") or DEFAULT_CHAT_MODEL), EMBED_MODEL, DECISION_MODEL, judge_model_name()]
+    return [local_model(os.getenv("OLLAMA_MODEL") or DEFAULT_CHAT_MODEL), EMBED_MODEL, DECISION_MODEL]
 
 
 def parse_version(text: str) -> tuple[int, ...] | None:
@@ -93,6 +95,11 @@ def pull_missing(client: ollama.Client, models: list[str]) -> None:
 def main() -> None:
     load_dotenv()
     models = required_models()  # validates the model settings before installing anything
+    if urlparse(base_url()).hostname not in LOCAL_HOSTS:
+        raise SystemExit(
+            f"OLLAMA_BASE_URL is {base_url()}, not this machine. `make models` installs Ollama here; "
+            f"on that server, pull these models instead: {', '.join(models)}"
+        )
     ensure_installed()
     client = ollama.Client(host=base_url())
     ensure_running(client)

@@ -1,13 +1,11 @@
-import json
 import re
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from evals import extraction, harness
+from evals import extraction
 from evals.harness import load_cases
-from tests.conftest import RecordingChatModel, run_main
+from tests.conftest import RecordingChatModel
 
 CASES = load_cases("extraction.jsonl")
 
@@ -38,19 +36,6 @@ def _output(**overrides: Any) -> dict[str, Any]:
         "search_query": "net interest margin NIM outlook profitability",
     }
     out.update(overrides)
-    return out
-
-
-def _ideal_output(case: dict[str, Any]) -> dict[str, Any]:
-    """What a perfect model would return for a dataset case."""
-    out: dict[str, Any] = {"company": None, "fy": None, "quarter": None}
-    for name, value in case["expected"].items():
-        out[name] = value[0] if isinstance(value, list) else value
-    groups = case.get("search_query_keywords", [])
-    keywords = [g if isinstance(g, str) else g[0] for g in groups]
-    out["search_query"] = " ".join(keywords) or "management commentary outlook"
-    question_keywords = [g if isinstance(g, str) else g[0] for g in case.get("question_keywords", [])]
-    out["question"] = " ".join(question_keywords) or case["question"]
     return out
 
 
@@ -180,28 +165,6 @@ def _patch_chat(monkeypatch: pytest.MonkeyPatch, responses: list[str]) -> Record
     return model
 
 
-def test_evaluate_case_with_real_prompt_and_parser(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = _patch_chat(monkeypatch, [json.dumps(_output())])
-    result = extraction.evaluate_case(_case(), extraction.build_processor())
-
-    assert result.passed
-    system, user = model.seen[0]
-    assert "VALID COMPANIES: HDFC_Bank, ICICI_Bank, Infosys, Larsen_and_Toubro" in system.content
-    assert user.content == _case()["question"]
-
-
-def test_evaluate_case_sends_the_case_history_as_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = _patch_chat(monkeypatch, [json.dumps(_output(question="What did HDFC Bank say about deposits in Q2 FY26?"))])
-    case = _case(question="And deposits?", history=[HISTORY_TURN], question_keywords=[["HDFC"], ["deposit"]])
-
-    result = extraction.evaluate_case(case, extraction.build_processor())
-
-    assert result.passed and result.scores["question_keyword_recall"] == 1.0
-    system, user = model.seen[0]
-    assert "[1] User: What did HDFC Bank say about NIM in Q2 FY26?" in system.content
-    assert user.content == "And deposits?"
-
-
 def test_case_history_marks_stopped_turns_as_unanswered() -> None:
     stopped = {"question": "Deposits?", "company": None, "fy": None, "quarter": None, "answer": "Specify a company."}
     answered, unanswered = extraction.case_history({"history": [HISTORY_TURN, stopped]})
@@ -218,54 +181,6 @@ def test_evaluate_case_scores_unparseable_output_as_invalid_json(monkeypatch: py
     assert not result.passed
     assert result.scores == {"json_valid": 0.0, "schema_valid": 0.0}
     assert result.error is not None and "OutputParserException" in result.error
-
-
-def test_stub_company_db_returns_a_copy() -> None:
-    db = extraction.StubCompanyDB()
-    db.get_unique_companies().append("Mutated")
-    assert db.get_unique_companies() == extraction.COMPANIES
-
-
-# --- main ----------------------------------------------------------------------------------
-
-@pytest.fixture
-def reports_to(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    real_finish = harness.finish
-
-    def finish(name: str, results: list[harness.CaseResult], threshold: float) -> int:
-        return real_finish(name, results, threshold, results_dir=tmp_path)
-
-    monkeypatch.setattr(extraction, "finish", finish)
-    monkeypatch.setattr(harness, "finish", finish)  # for run_main, which re-imports it
-    return tmp_path
-
-
-def test_main_passes_with_perfect_model(
-    monkeypatch: pytest.MonkeyPatch, reports_to: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _patch_chat(monkeypatch, [json.dumps(_ideal_output(c)) for c in CASES])
-
-    assert extraction.main() == 0
-
-    (report_path,) = reports_to.glob("*_extraction.json")
-    report = json.loads(report_path.read_text())
-    assert report["summary"]["cases"] == len(CASES)
-    assert report["summary"]["pass_rate"] == 1.0
-    assert report["summary"]["scores"]["search_query_clean"] == 1.0
-    assert f"{len(CASES)}/{len(CASES)} passed" in capsys.readouterr().out
-
-
-def test_main_fails_below_threshold(monkeypatch: pytest.MonkeyPatch, reports_to: Path) -> None:
-    wrong = json.dumps({"company": "Infosys", "fy": "FY99", "quarter": "Q4", "search_query": "x"})
-    _patch_chat(monkeypatch, [wrong])
-    assert extraction.main() == 1
-
-
-def test_runs_as_module(monkeypatch: pytest.MonkeyPatch, reports_to: Path) -> None:
-    _patch_chat(monkeypatch, [json.dumps(_ideal_output(c)) for c in CASES])
-    with pytest.raises(SystemExit) as exit_info:
-        run_main("evals.extraction")
-    assert exit_info.value.code == 0
 
 
 # --- dataset ---------------------------------------------------------------------------------

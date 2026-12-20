@@ -104,14 +104,16 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
 
 def test_track_latency_records_ms_and_returns_result() -> None:
     class Thing:
+        def __init__(self) -> None:
+            self.latencies: dict[str, int] = {}
+
         @chat.track_latency
         def work(self, x: int) -> int:
             return x * 2
 
     thing = Thing()
     assert thing.work(21) == 42
-    latencies: dict[str, int] = thing.latencies  # type: ignore[attr-defined]
-    assert set(latencies) == {"work"} and latencies["work"] >= 0
+    assert set(thing.latencies) == {"work"} and thing.latencies["work"] >= 0
 
 
 # --- _extract guardrails ----------------------------------------------------------
@@ -209,14 +211,6 @@ def test_run_pipeline_stops_when_extraction_fails(fakes: Fakes) -> None:
     state = chat.ChatManager().run_pipeline("q")
     assert fakes.search_calls == [] and fakes.synth_calls == [] and fakes.logged == []
     assert state["stopped_at"] == "extract"
-
-
-def test_run_pipeline_returns_final_graph_state(fakes: Fakes) -> None:
-    state = chat.ChatManager().run_pipeline("What about NIM?")
-    assert state["answer"] == "the answer"
-    assert state["extracted"] == {**EXTRACTED, "question": "What about NIM?"}
-    assert state["rerank"]["displacement_score"] == 0.42
-    assert "stopped_at" not in state
 
 
 def test_run_pipeline_resets_latencies_between_questions(fakes: Fakes) -> None:

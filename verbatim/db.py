@@ -22,7 +22,6 @@ class Database:
         return conn
 
     def insert_transcript_chunks(self, chunks: list[dict[str, Any]], embeddings: list[list[float]]) -> int:
-        """Performs a high-speed batch insert using COPY."""
         with self._get_connection() as conn:
             with conn.cursor() as cur:
                 data_to_insert = [
@@ -32,7 +31,7 @@ class Database:
                         c["quarter"],
                         c["page_number"],
                         c["content"],
-                        # MANUALLY FORMAT: Convert list [0.1, 0.2] -> string "[0.1,0.2]"
+                        # COPY would write a plain list as a Postgres array, which pgvector rejects.
                         f"[{','.join(map(str, emb))}]"
                     )
                     for c, emb in zip(chunks, embeddings, strict=False)
@@ -48,7 +47,6 @@ class Database:
         return len(chunks)
 
     def has_transcript_data(self, company: str, fy: str, quarter: str) -> bool:
-        """Checks if data for a specific transcript already exists in the DB."""
         with self._get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -62,66 +60,12 @@ class Database:
                 return cur.fetchone() is not None
 
     def get_unique_companies(self) -> list[str]:
-        """Returns a list of all company names present in the database."""
         with self._get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT DISTINCT company FROM transcript_chunks;")
                 return [row[0] for row in cur.fetchall()]
 
-    def search_similar_chunks(
-        self,
-        query_embedding: list[float],
-        limit: int = 5,
-        company: Optional[str] = None,
-        fy: Optional[str] = None,
-        quarter: Optional[str] = None
-    ) -> list[dict[str, Any]]:
-        """Finds relevant chunks with optional hard metadata filters."""
-        formatted_embedding = f"[{','.join(map(str, query_embedding))}]"
-
-        # Base Query
-        query = """
-            SELECT
-                content, company, fy, quarter, page_number,
-                embedding <=> %s AS distance
-            FROM transcript_chunks
-            WHERE 1=1
-        """
-        params: list[Any] = [formatted_embedding]
-
-        # Dynamically add filters if they are provided
-        if company:
-            query += " AND company = %s"
-            params.append(company)
-        if fy:
-            query += " AND fy = %s"
-            params.append(fy)
-        if quarter:
-            query += " AND quarter = %s"
-            params.append(quarter)
-
-        # Add Ordering and Limit
-        query += " ORDER BY distance ASC LIMIT %s;"
-        params.append(limit)
-
-        with self._get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(query, tuple(params))
-                rows = cur.fetchall()
-
-                results = []
-                for r in rows:
-                    results.append(
-                        {
-                            "content": r[0],
-                            "metadata": f"{r[1]} {r[2]} {r[3]} (p. {r[4]})",
-                            "distance": round(float(r[5]), 4)
-                        }
-                    )
-                return results
-
     def log_query(self, data: dict[str, Any]) -> None:
-        """Persists granular RAG telemetry to the database."""
         sql = """
             INSERT INTO query_logs
             (question, refined_query, company_filter, fy_filter, quarter_filter,
@@ -164,18 +108,11 @@ class Database:
         stats: dict[str, Any] = {}
         with self._get_connection() as conn:
             with conn.cursor() as cur:
-                # 1. Basic Counts
-                cur.execute("SELECT count(*) FROM transcript_chunks;")
-                count_row = cur.fetchone()
-                assert count_row is not None
-                stats['total_chunks'] = count_row[0]
-
                 cur.execute(
                     "SELECT company, count(*) FROM transcript_chunks GROUP BY company ORDER BY count DESC;"
                     )
                 stats['company_dist'] = cur.fetchall()
 
-                # 2. Granular Performance Metrics (Last 24h)
                 cur.execute(
                     """
                     SELECT
@@ -287,7 +224,6 @@ class Database:
         LIMIT %s;
         """
 
-        # Mapping parameters to the SQL placeholders
         params = (
             # Vector CTE
             query_embedding, company, fy, fy, quarter, quarter, query_embedding, k_limit,

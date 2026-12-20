@@ -6,7 +6,6 @@ from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
 
 from dotenv import load_dotenv
 
-# Project Imports
 from verbatim.db import Database
 from verbatim.graph import PipelineState, Turn, build_pipeline_graph, run_graph
 from verbatim.llm import embed_query
@@ -17,7 +16,6 @@ from verbatim.synthesizer import SynthesizedAnswer, Synthesizer
 # Load DATABASE_URL and OLLAMA_* settings from .env
 load_dotenv()
 
-# Type variable for the decorator to preserve function signatures
 F = TypeVar('F', bound=Callable[..., Any])
 
 
@@ -28,10 +26,6 @@ def track_latency(func: F) -> F:
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         start_time = time.time()
         result = func(self, *args, **kwargs)
-
-        # Ensure latencies dict exists on the instance
-        if not hasattr(self, 'latencies'):
-            self.latencies = {}
 
         self.latencies[func.__name__] = int((time.time() - start_time) * 1000)
         return result
@@ -51,11 +45,8 @@ def format_sources(chunks: List[Dict[str, Any]]) -> str:
 
 
 class ChatManager:
-    # ---------------------------------------------------------
-    # Configuration: The Funnel Strategy
-    # ---------------------------------------------------------
-    CANDIDATE_POOL: int = 20  # Funnel Phase 1
-    FINAL_TOP_K: int = 5  # Funnel Phase 2
+    CANDIDATE_POOL: int = 20
+    FINAL_TOP_K: int = 5
 
     WEIGHT_VEC: float = 1
     WEIGHT_KW: float = 1
@@ -68,8 +59,6 @@ class ChatManager:
 
     # How many earlier turns a question can build on.
     HISTORY_TURNS: int = 5
-
-    # ---------------------------------------------------------
 
     def __init__(self) -> None:
         self.db: Database = Database()
@@ -93,7 +82,7 @@ class ChatManager:
 
     @track_latency
     def _extract(self, user_input: str, history: Sequence[Turn] = ()) -> Optional[Dict[str, Any]]:
-        """Phase 1: Metadata extraction and guardrails, reading the message in the light of earlier turns."""
+        """Metadata extraction and guardrails, reading the message in the light of earlier turns."""
         extracted: Dict[str, Any] = self.processor.process_query(user_input, history)
 
         company: Optional[str] = extracted.get("company")
@@ -114,7 +103,6 @@ class ChatManager:
 
     @track_latency
     def _retrieve(self, extracted: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Phase 2: Hybrid Retrieval (The 'Fast' Stage)."""
         search_query: str = cast(str, extracted["search_query"])
         query_vector: List[float] = embed_query(search_query)
 
@@ -148,12 +136,11 @@ class ChatManager:
 
     @track_latency
     def _rerank(self, query: str, candidates: List[Dict[str, Any]]) -> RerankerResult:
-        """Phase 3: LLM + Cross-Encoder Reranking (The 'Smart' Stage)."""
         return self.reranker.rerank(query, candidates, top_n=self.FINAL_TOP_K)
 
     @track_latency
     def _check_answerable(self, user_input: str, chunks: List[Dict[str, Any]]) -> Optional[float]:
-        """Phase 4a: Answerability gate. Like the reranker, it never blocks an answer on its own failure."""
+        """Answerability gate. Like the reranker, it never blocks an answer on its own failure."""
         try:
             return self.synthesizer.answerable_probability(user_input, chunks)
         except Exception as e:
@@ -162,7 +149,6 @@ class ChatManager:
 
     @track_latency
     def _synthesize(self, user_input: str, chunks: List[Dict[str, Any]]) -> SynthesizedAnswer:
-        """Phase 4: Final Synthesis."""
         return self.synthesizer.generate_answer(user_input, chunks)
 
     def _log_interaction(
@@ -175,10 +161,8 @@ class ChatManager:
             displacement_score: float,
             answerable_probability: Optional[float],
         ) -> None:
-        """Phase 5: Telemetry Persistence."""
         total_time: int = sum(self.latencies.values())
 
-        # Safe extraction of the top score
         top_score: Optional[float] = chunks[0].get('rrf_score') if chunks else None
 
         telemetry: Dict[str, Any] = {
@@ -208,7 +192,6 @@ class ChatManager:
             print(f"⚠️ Telemetry logging failed: {e}")
 
     def _display_result(self, answer: str, extracted: Dict[str, Any], sources: List[Dict[str, Any]]) -> None:
-        """Phase 5: UI Output."""
         company: str = cast(str, extracted.get('company', 'Unknown'))
         fy: str = cast(str, extracted.get('fy', 'All Time'))
 
@@ -221,7 +204,7 @@ class ChatManager:
         print(f"{'=' * 50}\n")
 
     def run_pipeline(self, user_input: str) -> PipelineState:
-        """Main Orchestrator: runs the LangGraph pipeline (verbatim/graph.py) and shows the result."""
+        """Runs the LangGraph pipeline (verbatim/graph.py) and shows the result."""
         self.latencies = {}
         self.stop_reason = ""
 

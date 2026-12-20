@@ -74,12 +74,12 @@ graph TD
 |---|---|
 | Pipeline orchestration | LangGraph `StateGraph` |
 | Database | PostgreSQL 16 + pgvector |
-| Model runtime | Ollama on localhost (`verbatim/llm.py`) |
+| Model runtime | Ollama, local by default (`OLLAMA_BASE_URL`, `verbatim/llm.py`) |
 | Embeddings | `qwen3-embedding:0.6b` (1024-dim) |
 | Query extraction | `gemma4:12b` via LangChain `ChatOllama` (JSON mode) |
 | Reranking | `gemma4:12b` (output constrained to a JSON index list) |
 | Synthesis | `gemma4:12b` |
-| Eval judges | `autotrust-jev:9b` (faithfulness probability) and an LLM judge, `qwen3:8b` by default (`OLLAMA_JUDGE_MODEL`, must be a different family from the chat model) |
+| Answerability gate | `autotrust-jev:9b` (probability that the chunks can answer the question) |
 | PDF parsing | pdfplumber + LangChain RecursiveCharacterTextSplitter |
 | Package manager | uv |
 | Type checking | mypy (strict) |
@@ -125,10 +125,9 @@ DATABASE_URL=postgresql://user:user@localhost:5433/verbatim
 OLLAMA_BASE_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=gemma4:12b
 OLLAMA_NUM_CTX=8192
-OLLAMA_JUDGE_MODEL=qwen3:8b
 ```
 
-`OLLAMA_BASE_URL` must point at this machine, and Ollama's `-cloud` models are refused. `OLLAMA_JUDGE_MODEL` must be a different model family from `OLLAMA_MODEL`. The embedding model is fixed in `verbatim/llm.py` because changing it needs a migration and a re-ingest.
+`OLLAMA_BASE_URL` can point at any Ollama server; it defaults to this machine. Ollama's `-cloud` models are refused. The embedding model is fixed in `verbatim/llm.py` because changing it needs a migration and a re-ingest.
 
 ### 2b. Install Ollama and pull the models
 
@@ -142,8 +141,7 @@ This installs Ollama with Homebrew if it's missing (or upgrades it below 0.40.15
 |---|---|
 | `gemma4:12b` | extraction, reranking, synthesis |
 | `qwen3-embedding:0.6b` | embeddings |
-| `autotrust-jev:9b` | the answerability gate and the `--judge` eval score |
-| `qwen3:8b` | the LLM judge in `make eval-judge` |
+| `autotrust-jev:9b` | the answerability gate |
 
 The list comes from `verbatim/llm.py`, so it always matches what the code uses.
 
@@ -192,6 +190,21 @@ uv run python -m scripts.chat
 ```
 
 Type your question at the prompt. Type `reset` to start a new conversation, or `exit` or `quit` to stop.
+
+## Deploying with Docker
+
+`make image` builds `verbatim:latest`. It holds the app (`verbatim/`, `scripts/`, `prompts/`, `migrations/`, `manifest.json`) and its runtime dependencies; tests, evals, dev tools and `.env` stay out, and `make image` fails if any of them get in. Configuration comes from environment variables at run time:
+
+```bash
+docker run --rm -it \
+  -e DATABASE_URL=postgresql://user:pass@db-host:5432/verbatim \
+  -e OLLAMA_BASE_URL=http://ollama-host:11434 \
+  -v verbatim-data:/app/data \
+  verbatim                      # interactive chat
+docker run --rm ... verbatim scripts.migrate   # any script: scripts.download_data, scripts.ingest_all, scripts.stats
+```
+
+Inside a container, `localhost` is the container itself. Use the address of the machines that run Postgres and Ollama; on Docker Desktop, `host.docker.internal` reaches your Mac. Run `scripts.init_db` and `scripts.migrate` once against a new database.
 
 ## Adding your own transcripts
 
@@ -268,7 +281,7 @@ verbatim/
 ├── verbatim/               # Core library
 │   ├── db.py               # Database layer (PostgreSQL + pgvector)
 │   ├── graph.py            # Query pipeline as a LangGraph StateGraph
-│   ├── llm.py              # Builds every model (Ollama, localhost only)
+│   ├── llm.py              # Builds every model (Ollama at OLLAMA_BASE_URL)
 │   ├── processor.py        # Query extraction (gemma4 via LangChain)
 │   ├── reranker.py         # LLM reranker (RankGPT pattern) + displacement metric
 │   └── synthesizer.py      # Answer synthesis (gemma4)
@@ -276,7 +289,7 @@ verbatim/
 ├── scripts/
 │   ├── chat.py             # Main CLI — ChatManager orchestrator
 │   ├── download_data.py    # Downloads PDFs from manifest.json
-│   ├── ingest_data.py      # PDF parsing and embedding generation
+│   ├── ingest_data.py      # PDF parsing and chunking
 │   ├── ingest_all.py       # Batch ingestion for a directory of PDFs
 │   ├── init_db.py          # Enables the pgvector extension
 │   ├── migrate.py          # Applies SQL migrations in order

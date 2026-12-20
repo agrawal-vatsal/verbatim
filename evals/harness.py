@@ -4,7 +4,7 @@ Each eval module (evals.extraction, evals.reranking, ...) loads its cases with
 `load_cases`, turns each case into a `CaseResult`, and ends with
 `raise SystemExit(finish(name, results, threshold))`.
 
-Evals make real, paid API calls, so they are never part of `make check`.
+Evals run real local models for minutes, so they are never part of `make check`.
 """
 
 import json
@@ -43,10 +43,10 @@ def require_env(*names: str) -> None:
         raise SystemExit(f"Missing environment variables: {', '.join(missing)}. Set them in .env (see .env.example).")
 
 
-def load_cases(filename: str, datasets_dir: Path = DATASETS_DIR) -> list[dict[str, Any]]:
+def load_cases(filename: str) -> list[dict[str, Any]]:
     """Load a JSONL dataset; every case must have a unique "id"."""
     cases: list[dict[str, Any]] = []
-    for line_no, line in enumerate((datasets_dir / filename).read_text().splitlines(), 1):
+    for line_no, line in enumerate((DATASETS_DIR / filename).read_text().splitlines(), 1):
         if not line.strip():
             continue
         case = json.loads(line)
@@ -65,18 +65,17 @@ MAX_IDENTICAL_ERRORS = 3
 def run_cases(
     cases: Iterable[dict[str, Any]],
     evaluate: Callable[[dict[str, Any]], CaseResult],
-    max_identical_errors: int = MAX_IDENTICAL_ERRORS,
 ) -> list[CaseResult]:
     """Run `evaluate` on every case; an exception fails that case instead of aborting the run.
 
-    If `max_identical_errors` cases in a row fail with the same error (an exhausted quota, a
-    bad key), the rest are skipped: every further call would fail the same way and still cost.
+    If MAX_IDENTICAL_ERRORS cases in a row fail with the same error (Ollama is down, a model is
+    missing), the rest are skipped: every further call would fail the same way.
     """
     results: list[CaseResult] = []
     for case in cases:
-        recent = [r.error for r in results[-max_identical_errors:]]
-        if len(recent) == max_identical_errors and recent[0] is not None and len(set(recent)) == 1:
-            print(f"\nAborting: the last {max_identical_errors} cases failed with the same error; "
+        recent = [r.error for r in results[-MAX_IDENTICAL_ERRORS:]]
+        if len(recent) == MAX_IDENTICAL_ERRORS and recent[0] is not None and len(set(recent)) == 1:
+            print(f"\nAborting: the last {MAX_IDENTICAL_ERRORS} cases failed with the same error; "
                   "remaining cases are skipped.")
             break
         start = time.perf_counter()
@@ -109,23 +108,19 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
     }
 
 
-def write_report(
-    name: str, results: list[CaseResult], summary: dict[str, Any], results_dir: Path | None = None
-) -> Path:
-    # Resolved at call time so tests can redirect reports by patching evals.harness.RESULTS_DIR.
-    results_dir = results_dir or RESULTS_DIR
-    results_dir.mkdir(parents=True, exist_ok=True)
+def write_report(name: str, results: list[CaseResult], summary: dict[str, Any]) -> Path:
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    path = results_dir / f"{stamp}_{name}.json"
+    path = RESULTS_DIR / f"{stamp}_{name}.json"
     path.write_text(json.dumps({"eval": name, "summary": summary, "results": [asdict(r) for r in results]}, indent=2))
     return path
 
 
-def finish(name: str, results: list[CaseResult], threshold: float, results_dir: Path | None = None) -> int:
+def finish(name: str, results: list[CaseResult], threshold: float) -> int:
     """Print the summary, write the JSON report, and return a process exit code."""
     summary = summarize(results)
     summary["threshold"] = threshold
-    report = write_report(name, results, summary, results_dir)
+    report = write_report(name, results, summary)
 
     print(f"\n=== {name}: {summary.get('passed', 0)}/{summary['cases']} passed "
           f"({summary['pass_rate']:.0%}, threshold {threshold:.0%}) ===")

@@ -10,7 +10,7 @@ import pytest
 from scripts import setup_ollama
 from tests.conftest import run_main
 
-ALL_MODELS = ["gemma4:12b", "qwen3-embedding:0.6b", "autotrust-jev:9b", "qwen3:8b"]
+ALL_MODELS = ["gemma4:12b", "qwen3-embedding:0.6b", "autotrust-jev:9b"]
 
 
 @dataclass
@@ -82,7 +82,7 @@ def test_parse_version(text: str, version: tuple[int, ...] | None) -> None:
 
 
 def test_ready_machine_only_checks_and_changes_nothing(machine: Machine, server: FakeOllama, capsys: pytest.CaptureFixture[str]) -> None:
-    server.installed = ["gemma4:12b", "qwen3-embedding:0.6b", "autotrust-jev:9b", "qwen3:8b"]
+    server.installed = list(ALL_MODELS)
     setup_ollama.main()
     assert [c for c in machine.commands if c[0] == "brew" and c[1] != "list"] == []
     assert not any(c[:2] == ["ollama", "pull"] for c in machine.commands)
@@ -93,7 +93,7 @@ def test_missing_models_are_pulled(machine: Machine, server: FakeOllama) -> None
     server.installed = ["gemma4:12b"]
     setup_ollama.main()
     pulled = [c[2] for c in machine.commands if c[:2] == ["ollama", "pull"]]
-    assert pulled == ["qwen3-embedding:0.6b", "autotrust-jev:9b", "qwen3:8b"]
+    assert pulled == ["qwen3-embedding:0.6b", "autotrust-jev:9b"]
 
 
 def test_latest_tag_counts_as_installed(server: FakeOllama, machine: Machine) -> None:
@@ -150,8 +150,15 @@ def test_gives_up_if_the_server_never_starts(machine: Machine, server: FakeOllam
 
 
 def test_bad_model_settings_fail_before_installing_anything(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OLLAMA_JUDGE_MODEL", "gemma4:27b")
-    with pytest.raises(ValueError, match="same family"):
+    monkeypatch.setenv("OLLAMA_MODEL", "gpt-oss:120b-cloud")
+    with pytest.raises(ValueError, match="cloud model"):
+        setup_ollama.main()
+    assert machine.commands == []
+
+
+def test_remote_ollama_is_not_set_up_on_this_machine(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://gpu-box:11434")
+    with pytest.raises(SystemExit, match="not this machine.*gemma4:12b, qwen3-embedding:0.6b, autotrust-jev:9b"):
         setup_ollama.main()
     assert machine.commands == []
 

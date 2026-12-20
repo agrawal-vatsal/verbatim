@@ -1,0 +1,11 @@
+# Allowlist: only what the image runs is sent to the build. Everything else (tests/, evals/, .env,
+# data/, .venv/, .git/) never reaches Docker.
+*
+!pyproject.toml
+!uv.lock
+!verbatim/
+!scripts/
+!prompts/
+!migrations/
+!manifest.json
+**/__pycache__

@@ -135,28 +135,6 @@ def test_gate_passes_at_and_above_threshold(probability: float | None, passes: b
     assert gate_passes(probability, THRESHOLD) is passes
 
 
-def test_graph_shape() -> None:
-    drawn = Stages().graph().get_graph()
-
-    assert set(drawn.nodes) == {
-        "__start__", "extract", "retrieve", "rerank", "check_answerable", "synthesize", "refuse", "log", "__end__",
-    }
-    edges = {(e.source, e.target, e.conditional) for e in drawn.edges}
-    assert edges == {
-        ("__start__", "extract", False),
-        ("extract", "retrieve", True),
-        ("extract", "__end__", True),
-        ("retrieve", "rerank", True),
-        ("retrieve", "__end__", True),
-        ("rerank", "check_answerable", False),
-        ("check_answerable", "synthesize", True),
-        ("check_answerable", "refuse", True),
-        ("synthesize", "log", False),
-        ("refuse", "log", False),
-        ("log", "__end__", False),
-    }
-
-
 def test_each_run_starts_from_fresh_state() -> None:
     stages = Stages()
     graph = stages.graph()

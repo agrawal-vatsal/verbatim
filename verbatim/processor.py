@@ -33,7 +33,6 @@ class QueryProcessor:
         self.db = db
         self.llm = chat_model(temperature=0, max_tokens=512, format="json")
 
-        # Load prompt from file
         prompt_path = Path("prompts/extraction.txt")
         self.prompt_template = ChatPromptTemplate.from_messages(
             [
@@ -42,7 +41,6 @@ class QueryProcessor:
             ]
         )
 
-        # Define the chain
         self.chain = self.prompt_template | self.llm | JsonOutputParser()
 
     def process_query(self, user_input: str, history: Sequence["Turn"] = ()) -> dict[str, Any]:

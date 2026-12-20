@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 .PHONY: help setup install models sync test test-integration coverage typecheck lint fix format check \
-        db-up db-down db-init db-check stats chat download ingest clean \
-        eval eval-extraction eval-reranking eval-synthesis eval-judge eval-pipeline
+        db-up db-down db-init db-check stats chat download ingest image clean \
+        eval eval-extraction eval-reranking eval-synthesis eval-pipeline
 
 RUN := uv run
 
@@ -82,6 +82,14 @@ download: ## Download transcripts listed in manifest.json
 ingest: ## Embed (Ollama) and load downloaded PDFs
 	$(RUN) python -m scripts.ingest_all
 
+# --- Docker image ------------------------------------------------------------
+
+image: ## Build the runtime image (verbatim:latest) and check no tests, evals or dev tools are in it
+	docker build -t verbatim .
+	docker run --rm --entrypoint sh verbatim -c 'for p in tests evals .env; do test ! -e $$p || { echo "$$p is in the image"; exit 1; }; done; \
+		! python -c "import pytest" 2>/dev/null && python -c "import verbatim.graph, scripts.chat"'
+	@echo "✅ verbatim:latest has the app and no tests"
+
 # --- Evals (real local LLM calls via Ollama; never part of `check`) -----------
 
 eval: eval-extraction eval-reranking eval-synthesis ## Run all component evals
@@ -94,9 +102,6 @@ eval-reranking: ## Eval the LLM reranker
 
 eval-synthesis: ## Eval cited answer synthesis
 	$(RUN) python -m evals.synthesis
-
-eval-judge: ## Synthesis eval plus both judges (decision model + LLM judge, OLLAMA_JUDGE_MODEL)
-	$(RUN) python -m evals.synthesis --judge --llm-judge
 
 eval-pipeline: ## End-to-end eval against the DB (needs db-up + ingested data)
 	$(RUN) python -m evals.pipeline

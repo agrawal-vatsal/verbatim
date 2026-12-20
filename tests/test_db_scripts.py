@@ -69,7 +69,6 @@ def test_migrate_requires_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _stats(**overrides: Any) -> dict[str, Any]:
     s: dict[str, Any] = {
-        "total_chunks": 1284,
         "company_dist": [("HDFC_Bank", 1284)],
         "queries_24h": 3,
         "latency": {

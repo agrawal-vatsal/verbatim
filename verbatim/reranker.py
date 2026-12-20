@@ -29,8 +29,6 @@ def _weighted_displacement(positions: List[int], n: int, k: int) -> float:
     min_wm = sum(weights[j] * j for j in range(k))              # top-K in RRF order
     max_wm = sum(weights[j] * (n - 1 - j) for j in range(k))   # bottom-K, most displaced first
 
-    if max_wm <= min_wm:
-        return 0.0
     return round(max(0.0, min(1.0, (weighted_mean - min_wm) / (max_wm - min_wm))), 4)
 
 
@@ -47,23 +45,16 @@ class LLMReranker:
         self.prompt_template = Path("prompts/reranking.txt").read_text()
 
     def rerank(self, query: str, chunks: List[Dict[str, Any]], top_n: int = 5) -> RerankerResult:
-        """
-        Captures the RRF-ordered candidates, then uses an LLM to rerank them.
-        pre_ce_ids = all candidate IDs in original RRF order (before reranking).
-        post_ce_ids = top-N IDs after LLM reranking.
-        displacement_score = normalised measure of how far the LLM promoted lower-ranked chunks.
-        """
         if not chunks:
             return RerankerResult(chunks=[], pre_ce_ids=[], post_ce_ids=[], displacement_score=0.0)
 
-        # Capture the incoming RRF order before any reranking
         pre_ce_ids = [str(c['id']) for c in chunks]
 
         reranked = self._llm_rank(query, chunks, top_n)
         post_ce_ids = [str(c['id']) for c in reranked]
 
         n, k = len(pre_ce_ids), len(post_ce_ids)
-        positions = [pre_ce_ids.index(uid) for uid in post_ce_ids if uid in pre_ce_ids]
+        positions = [pre_ce_ids.index(uid) for uid in post_ce_ids]
         displacement_score = _weighted_displacement(positions, n, k)
 
         return RerankerResult(chunks=reranked, pre_ce_ids=pre_ce_ids, post_ce_ids=post_ce_ids, displacement_score=displacement_score)

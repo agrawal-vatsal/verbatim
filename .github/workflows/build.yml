@@ -32,6 +32,8 @@ jobs:
         run: unzip -l dist/*.whl | grep -q "verbatim/db.py"
       - name: docker-compose.yaml is valid
         run: docker compose config --quiet
+      - name: Runtime image builds without tests
+        run: make image
 
   database:
     name: Migrations and DB integration (pgvector)

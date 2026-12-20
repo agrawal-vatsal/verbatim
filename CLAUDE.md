@@ -12,10 +12,11 @@ Use the Makefile; `make` on its own lists every target.
 - `make test` (offline: no network, DB or Ollama needed). For a subset: `uv run pytest tests/test_reranker.py -k fallback`
 - `make typecheck`: mypy strict. A PostToolUse hook in `.claude/settings.json` also runs it after every `.py` edit and reports errors back.
 - `make lint` / `make fix`: ruff, with rules configured in `pyproject.toml`. The code isn't ruff-formatted, so don't run `make format` unless asked; it rewrites most files.
-- `make setup`: everything from a fresh clone (deps, Postgres, Ollama + models, download, ingest); safe to re-run. `make models` alone installs/starts Ollama natively and pulls every model `verbatim/llm.py` uses (`scripts/setup_ollama.py`). Ollama stays out of Docker: Docker on a Mac can't use the Apple GPU.
+- `make setup`: everything from a fresh clone (deps, Postgres, Ollama + models, download, ingest); safe to re-run. `make models` alone installs/starts Ollama natively (local `OLLAMA_BASE_URL` only) and pulls every model `verbatim/llm.py` uses (`scripts/setup_ollama.py`). Ollama stays out of Docker: Docker on a Mac can't use the Apple GPU.
 - `make install` (first time, locked deps + `.env` from the template) / `make sync` (after editing dependencies)
 - `make db-up` (pgvector on host port **5433**), `make db-init` (pgvector extension + migrations), `make db-check`, `make stats`
 - `make chat`, `make download`, `make ingest`: see "Cost and side effects" below
+- `make image`: builds the runtime image `verbatim:latest` (`Dockerfile`) and fails if `tests/`, `evals/`, `.env` or pytest got into it. `.dockerignore` is an allowlist: a new runtime folder must be added there and to the `Dockerfile`.
 
 Without make, run scripts as modules (`uv run python -m scripts.x`), not as file paths, because they import `verbatim.*` and each other.
 
@@ -23,7 +24,7 @@ Without make, run scripts as modules (`uv run python -m scripts.x`), not as file
 
 Two separate layers:
 
-- **`tests/` (pytest, offline, part of `make check`)**: every module in `verbatim/`, `scripts/` and `evals/`, including each script's `__main__` block. `make test` fails if coverage drops below 90%; `make coverage` writes an HTML report. Shared fakes live in `tests/conftest.py`:
+- **`tests/` (pytest, offline, part of `make check`)**: every module in `verbatim/` and `scripts/`, including each script's `__main__` block, plus the eval graders and datasets. `make test` fails if coverage of `verbatim/` and `scripts/` drops below 90%; `make coverage` writes an HTML report. Shared fakes live in `tests/conftest.py`:
   - `fake_db`: replaces `psycopg.connect`, records SQL and parameters, replays queued `fetchone`/`fetchall` results
   - `RecordingChatModel`: a LangChain fake chat model that records the messages it receives. Patch it over `verbatim.llm.ChatOllama` so the real `chat_model`, prompt files and output parsers still run.
   - `run_main("scripts.x")`: runs a module as `__main__` in-process. Patch dependencies at their source module (`verbatim.db.Database`, not `scripts.x.Database`), because the script re-imports them.
@@ -31,9 +32,9 @@ Two separate layers:
   - conftest also replaces `load_dotenv` with a no-op, sets a placeholder `DATABASE_URL` and clears `OLLAMA_*`, so tests never read your real `.env` or shell settings
   - For HTTP, use `httpx.MockTransport` (see `tests/test_download.py`)
 
-  Never make real network, DB or LLM calls in `tests/`. `scripts/test_parser.py` and `scripts/test_retrieval.py` are manual smoke scripts, not pytest tests; tests import them as modules so pytest doesn't collect their `test_*` functions.
+  Never make real network, DB or LLM calls in `tests/`.
 - **`tests/test_db_integration.py` (real Postgres + pgvector)**: runs the real migrations (twice, to prove they're re-runnable) and the `Database` queries against a real DB. Skipped unless `TEST_DATABASE_URL` is set; run with `make test-integration`. It writes rows, so only point it at a throwaway DB, never the dev DB on 5433. CI runs it against a fresh service container.
-- **`evals/` (real local LLM calls via Ollama, never in `make check`)**: measure the quality of each LLM step (`make eval-extraction`, `eval-reranking`, `eval-synthesis`) and the whole pipeline against the real DB (`make eval-pipeline`). Datasets are JSONL files in `evals/datasets/`; JSON reports go to `evals/results/` (gitignored). Each module exposes `evaluate_case(case, component)` with the component injected, so its graders and flow are unit-tested offline in `tests/test_eval_*.py`. Shared plumbing is in `evals/harness.py`. `make eval-judge` adds two informational judges to the synthesis eval: the decision model's faithfulness probability (`--judge`) and an LLM judge (`--llm-judge`, `OLLAMA_JUDGE_MODEL`, default `qwen3:8b`). `verbatim.llm.judge_model_name()` refuses a judge from the chat model's family, so it never grades its own answers. Ask before running any eval: each one loads models and runs for minutes.
+- **`evals/` (real local LLM calls via Ollama, never in `make check`)**: measure the quality of each LLM step (`make eval-extraction`, `eval-reranking`, `eval-synthesis`) and the whole pipeline against the real DB (`make eval-pipeline`). Datasets are JSONL files in `evals/datasets/`; JSON reports go to `evals/results/` (gitignored). Each module exposes `evaluate_case(case, component)` with the component injected, so its graders and datasets are unit-tested offline in `tests/test_eval_*.py`; the runners (`main`, reports) are not tested and not in the coverage floor. Shared plumbing is in `evals/harness.py`. Ask before running any eval: each one loads models and runs for minutes.
 
 ## CI (GitHub Actions)
 
@@ -45,14 +46,14 @@ When you add a dependency, commit `uv.lock` too, or the lockfile check fails. Ev
 
 ## Cost and side effects
 
-Every model runs in Ollama on this machine, so nothing costs money, but these write to the DB, reach the internet, or run models for a long time. Ask before running them:
-- `scripts.chat` (`make chat`): each query embeds with qwen3-embedding, makes three gemma4 calls, and inserts a row into `query_logs`. `scripts.test_retrieval` embeds and reads only.
-- `scripts.ingest_all` (`make ingest`), `scripts.ingest_data`: embed whole PDFs and insert into `transcript_chunks`
+By default every model runs in Ollama on this machine, so nothing costs money, but these write to the DB, reach the internet, or run models for a long time. Ask before running them:
+- `scripts.chat` (`make chat`): each query embeds with qwen3-embedding, makes three gemma4 calls, and inserts a row into `query_logs`.
+- `scripts.ingest_all` (`make ingest`): embeds whole PDFs and inserts into `transcript_chunks`
 - `scripts.download_data` (`make download`): downloads from third-party sites (the only network call in the code)
 - `make db-init` / `scripts.migrate`: re-applies every migration to the DB. Migration 0008 empties `transcript_chunks` when the embedding column is not yet 1024-dim.
 - `make eval*` / `python -m evals.*`: one or more local LLM calls per eval case
 
-**Local only.** `verbatim/llm.py` builds every model: chat via `chat_model()`, embeddings via `embed_documents()` / `embed_query()`. It refuses an `OLLAMA_BASE_URL` that isn't localhost and Ollama `-cloud` models. Ruff's `banned-api` rule (TID251, in `pyproject.toml`) rejects imports of cloud model SDKs (`openai`, `langchain_openai`, `google.genai`, ...).
+**Ollama only.** `verbatim/llm.py` builds every model: chat via `chat_model()`, embeddings via `embed_documents()` / `embed_query()`, all from the Ollama at `OLLAMA_BASE_URL` (localhost by default; any server is allowed). It refuses Ollama `-cloud` models. `make models` only sets up a local Ollama and stops when the URL points elsewhere. Ruff's `banned-api` rule (TID251, in `pyproject.toml`) rejects imports of cloud model SDKs (`openai`, `langchain_openai`, `google.genai`, ...).
 
 ## Architecture
 
@@ -84,4 +85,3 @@ Ingestion (`scripts/ingest_data.py`, `scripts/ingest_all.py`): pdfplumber reads 
 - The `pre_ce_*` / `post_ce_*` names refer to a cross-encoder, but the reranker is an LLM. The names stay for schema compatibility.
 - `query_logs.top_distance` actually stores the top chunk's `rrf_score` (higher is better), but `scripts/stats.py` displays it as a distance (lower is better).
 - The README says weights are 70/30 vector/keyword. The code uses `WEIGHT_VEC = WEIGHT_KW = 1`.
-- `Database.search_similar_chunks` (pure vector search) is only used by `scripts/test_retrieval.py`.

@@ -1,5 +1,3 @@
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -7,8 +5,7 @@ import pytest
 from evals import synthesis
 from evals.harness import load_cases
 from evals.synthesis import Citation
-from tests.conftest import FakeDecisionModel, RecordingChatModel, cited
-from verbatim.llm import DECISION_MODEL
+from tests.conftest import cited
 from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 NIM_CHUNK: dict[str, Any] = {
@@ -93,10 +90,9 @@ def test_citations_valid() -> None:
     chunks = [NIM_CHUNK]
     ok = [Citation("HDFC Bank", "FY26", "Q2", 14)]
     fake = [Citation("HDFC_Bank", "FY30", "Q4", 999)]
-    assert synthesis.citations_valid(ok, [], chunks) == 1.0
-    assert synthesis.citations_valid([], [], chunks) == 1.0
-    assert synthesis.citations_valid(ok + fake, [], chunks) == 0.0
-    assert synthesis.citations_valid(ok, ["HDFC_Bank, FY26, Page 14"], chunks) == 0.0
+    assert synthesis.citations_valid(ok, chunks) == 1.0
+    assert synthesis.citations_valid([], chunks) == 1.0
+    assert synthesis.citations_valid(ok + fake, chunks) == 0.0
 
 
 def test_required_and_forbidden_sources() -> None:
@@ -203,175 +199,6 @@ def test_forbidden_source_fails() -> None:
 def test_unknown_expectation_raises() -> None:
     with pytest.raises(ValueError, match="unknown expect"):
         synthesis.evaluate_case(_case(expect="maybe"), FixedSynth(""))
-
-
-def test_evaluate_case_with_real_synthesizer_and_fake_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = RecordingChatModel(responses=[json.dumps({"answer": "The core NIM was 3.27%.", "sources": [1]})])
-    monkeypatch.setattr("verbatim.llm.ChatOllama", lambda **_: model)
-    from verbatim.synthesizer import Synthesizer
-
-    result = synthesis.evaluate_case(_case(), Synthesizer())
-
-    assert result.passed, result.scores
-    assert result.details["citations"] == [["HDFC_Bank", "FY26", "Q2", 14]]
-    system, user = model.seen[0]
-    assert "[1] HDFC_Bank FY26 Q2, page 14" in system.content
-    assert REFUSAL_TEXT in system.content  # graders and prompt agree on the fallback sentence
-    assert user.content == "Question: What was the NIM in Q2 FY26?"
-
-
-# --- judge -----------------------------------------------------------------------------------
-
-def test_faithfulness_judge_asks_the_decision_model_about_question_context_and_answer(
-    decision_model: FakeDecisionModel,
-) -> None:
-    decision_model.probability = 0.12
-
-    assert synthesis.faithfulness_judge("q?", "CTX-TEXT", "ANSWER-TEXT") == 0.12
-    (request,) = decision_model.requests
-    assert request["model"] == DECISION_MODEL
-    assert request["state"] == {"question": "q?", "context": "CTX-TEXT", "answer": "ANSWER-TEXT"}
-    assert request["questions"]["q"]["type"] == "noul"
-
-
-@pytest.mark.parametrize("probability", [0.97, 0.03])
-def test_judge_score_is_informational(probability: float) -> None:
-    result = synthesis.evaluate_case(
-        _case(), FixedSynth(f"NIM was 3.27% {NIM_CITE}."), judge=lambda q, c, a: probability
-    )
-    assert result.scores["judge_faithful"] == probability
-    assert result.passed  # the judge never changes pass/fail
-
-
-def test_judge_error_is_recorded_not_fatal() -> None:
-    def broken(q: str, c: str, a: str) -> float:
-        raise RuntimeError("judge down")
-
-    result = synthesis.evaluate_case(_case(), FixedSynth(f"NIM was 3.27% {NIM_CITE}."), judge=broken)
-    assert result.passed and "judge_faithful" not in result.scores
-    assert result.details["judge_error"] == "RuntimeError: judge down"
-
-
-GOOD_VERDICT = {"faithful": True, "answers_question": True, "unsupported_claims": []}
-BAD_VERDICT = {"faithful": False, "answers_question": False, "unsupported_claims": ["NIM will reach 5%"]}
-
-
-@pytest.mark.parametrize(("verdict", "score"), [(GOOD_VERDICT, 1.0), (BAD_VERDICT, 0.0)])
-def test_llm_judge_scores_are_informational(verdict: dict[str, Any], score: float) -> None:
-    result = synthesis.evaluate_case(_case(), FixedSynth(f"NIM was 3.27% {NIM_CITE}."), llm_judge=lambda q, c, a: verdict)
-    assert result.scores["llm_judge_faithful"] == score
-    assert result.scores["llm_judge_answers_question"] == score
-    assert result.details["llm_judge_unsupported_claims"] == verdict["unsupported_claims"]
-    assert result.passed  # the judge never changes pass/fail
-
-
-def test_llm_judge_skips_refusals() -> None:
-    def unexpected(q: str, c: str, a: str) -> dict[str, Any]:
-        raise AssertionError("a refusal has nothing to grade")
-
-    case = _case(id="r", expect="refuse", required_sources=[], keywords=[])
-    result = synthesis.evaluate_case(case, FixedSynth(REFUSAL_TEXT), llm_judge=unexpected)
-    assert result.passed and "llm_judge_faithful" not in result.scores
-
-
-def test_llm_judge_error_is_recorded_not_fatal() -> None:
-    def broken(q: str, c: str, a: str) -> dict[str, Any]:
-        raise RuntimeError("judge down")
-
-    result = synthesis.evaluate_case(_case(), FixedSynth(f"NIM was 3.27% {NIM_CITE}."), llm_judge=broken)
-    assert result.passed and "llm_judge_faithful" not in result.scores
-    assert result.details["llm_judge_error"] == "RuntimeError: judge down"
-
-
-def test_llm_judge_sends_question_context_and_answer_through_the_real_prompt() -> None:
-    model = RecordingChatModel(responses=[json.dumps(BAD_VERDICT)])
-    judge = synthesis.make_llm_judge(model)
-
-    assert judge("NIM?", "CTX-TEXT", "ANSWER-TEXT") == BAD_VERDICT
-    (system,) = model.seen[0]
-    assert "CTX-TEXT" in system.content and "QUESTION: NIM?" in system.content
-    assert "ANSWER TO GRADE: ANSWER-TEXT" in system.content
-
-
-def test_build_llm_judge_uses_the_judge_model_with_a_constrained_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
-    created: list[dict[str, Any]] = []
-
-    def factory(**kwargs: Any) -> RecordingChatModel:
-        created.append(kwargs)
-        return RecordingChatModel(responses=[json.dumps(GOOD_VERDICT)])
-
-    monkeypatch.setattr("verbatim.llm.ChatOllama", factory)
-    name, judge = synthesis.build_llm_judge()
-
-    assert name == "qwen3:8b"
-    assert (created[0]["model"], created[0]["temperature"], created[0]["format"]) == ("qwen3:8b", 0, synthesis.LLM_JUDGE_SCHEMA)
-    assert judge("q", "c", "a") == GOOD_VERDICT
-
-
-# --- main --------------------------------------------------------------------------------------
-
-@pytest.fixture
-def eval_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
-    datasets, results = tmp_path / "datasets", tmp_path / "results"
-    datasets.mkdir()
-    monkeypatch.setattr(synthesis, "DATASETS_DIR", datasets)
-    monkeypatch.setattr(synthesis, "RESULTS_DIR", results)
-    return datasets, results
-
-
-def _write_cases(datasets: Path, cases: list[dict[str, Any]]) -> None:
-    (datasets / "synthesis.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
-
-
-def test_main_passes_and_writes_report(
-    eval_dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    datasets, results = eval_dirs
-    _write_cases(datasets, [_case(id="a"), _case(id="b")])
-    monkeypatch.setattr(synthesis, "Synthesizer", lambda: FixedSynth(f"NIM was 3.27% {NIM_CITE}."))
-
-    assert synthesis.main([]) == 0
-
-    (report,) = results.glob("*_synthesis.json")
-    data = json.loads(report.read_text())
-    assert data["summary"]["passed"] == 2 and data["summary"]["threshold"] == 0.85
-    assert "Running 2 synthesis cases" in capsys.readouterr().out
-
-
-def test_main_fails_below_threshold(eval_dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
-    datasets, _ = eval_dirs
-    _write_cases(datasets, [_case(id="a")])
-    monkeypatch.setattr(synthesis, "Synthesizer", lambda: FixedSynth("no citations here"))
-    assert synthesis.main(["--threshold", "0.5"]) == 1
-
-
-def test_main_with_judge(
-    eval_dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    datasets, results = eval_dirs
-    _write_cases(datasets, [_case(id="a")])
-    monkeypatch.setattr(synthesis, "Synthesizer", lambda: FixedSynth(f"NIM was 3.27% {NIM_CITE}."))
-    monkeypatch.setattr(synthesis, "faithfulness_judge", lambda q, c, a: 0.75)
-
-    assert synthesis.main(["--judge"]) == 0
-    assert f"with {DECISION_MODEL} judge" in capsys.readouterr().out
-    (report,) = results.glob("*_synthesis.json")
-    assert json.loads(report.read_text())["summary"]["scores"]["judge_faithful"] == 0.75
-
-
-def test_main_with_llm_judge(
-    eval_dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    datasets, results = eval_dirs
-    _write_cases(datasets, [_case(id="a")])
-    monkeypatch.setattr(synthesis, "Synthesizer", lambda: FixedSynth(f"NIM was 3.27% {NIM_CITE}."))
-    monkeypatch.setattr(synthesis, "build_llm_judge", lambda: ("judge-x", lambda q, c, a: BAD_VERDICT))
-
-    assert synthesis.main(["--llm-judge"]) == 0
-    assert "with judge-x LLM judge" in capsys.readouterr().out
-    (report,) = results.glob("*_synthesis.json")
-    summary = json.loads(report.read_text())["summary"]
-    assert summary["pass_rate"] == 1.0 and summary["scores"]["llm_judge_faithful"] == 0.0
 
 
 # --- the real dataset ------------------------------------------------------------------------

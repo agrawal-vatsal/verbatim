@@ -8,7 +8,7 @@ Run everything from the repo root. Prompts, `manifest.json` and `migrations/` ar
 
 Use the Makefile; `make` on its own lists every target.
 
-- `make check`: lint + typecheck + tests. Run it before saying a change is done. A PreToolUse hook also runs it before any `git commit` and blocks the commit if it fails. Fix the reported errors; don't work around the hook.
+- `make check`: lint + typecheck + tests. Run it before saying a change is done. A PreToolUse hook also runs it before any `git commit` and blocks the commit if it fails. Fix the reported errors; don't work around the hook. After a `git push` to a branch with an open PR, a PostToolUse hook asks Claude to update that PR's description to cover every commit in it.
 - `make test` (offline: no network, DB or Ollama needed). For a subset: `uv run pytest tests/test_reranker.py -k fallback`
 - `make typecheck`: mypy strict. A PostToolUse hook in `.claude/settings.json` also runs it after every `.py` edit and reports errors back.
 - `make lint` / `make fix`: ruff, with rules configured in `pyproject.toml`. The code isn't ruff-formatted, so don't run `make format` unless asked; it rewrites most files.

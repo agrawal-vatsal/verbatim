@@ -59,6 +59,17 @@
             "statusMessage": "mypy"
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cmd=$(jq -r '.tool_input.command // empty')\nprintf '%s' \"$cmd\" | grep -Eq '(^|[;&|(])[[:space:]]*git([[:space:]]+-[cC][[:space:]]+[^[:space:]]+)*[[:space:]]+push([[:space:]]|$)' || exit 0\ncd \"$CLAUDE_PROJECT_DIR\" || exit 0\npr=$(gh pr view --json number,url,state --jq 'select(.state == \"OPEN\") | \"#\\(.number) (\\(.url))\"' 2>/dev/null)\n[ -n \"$pr\" ] || exit 0\njq -n --arg pr \"$pr\" '{hookSpecificOutput: {hookEventName: \"PostToolUse\", additionalContext: (\"You just pushed to the branch of open PR \" + $pr + \". Update that PR description now so it covers every commit in the PR, including the ones just pushed: read the current body with `gh pr view`, revise it, and save it with `gh pr edit --body-file`.\")}}'",
+            "timeout": 30,
+            "statusMessage": "PR description check"
+          }
+        ]
       }
     ],
     "PreToolUse": [

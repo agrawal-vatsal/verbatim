@@ -1,0 +1,79 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(uv sync)",
+      "Bash(uv run mypy *)",
+      "Bash(uv run python -m scripts.check_db)",
+      "Bash(uv run python -m scripts.stats)",
+      "Bash(docker compose ps *)",
+      "Bash(docker compose logs *)",
+      "Bash(docker compose up -d)",
+      "Bash(uv run pytest *)",
+      "Bash(make)",
+      "Bash(make help)",
+      "Bash(make test *)",
+      "Bash(make lint)",
+      "Bash(make fix)",
+      "Bash(make typecheck)",
+      "Bash(make check)",
+      "Bash(make sync)",
+      "Bash(make install)",
+      "Bash(make db-up)",
+      "Bash(make db-check)",
+      "Bash(make stats)",
+      "Bash(make clean)",
+      "Bash(uv run ruff check *)"
+    ],
+    "deny": [
+      "Read(./.env)"
+    ],
+    "ask": [
+      "Bash(uv run python -m scripts.chat *)",
+      "Bash(uv run python -m scripts.test_retrieval *)",
+      "Bash(uv run python -m scripts.ingest_all *)",
+      "Bash(uv run python -m scripts.ingest_data *)",
+      "Bash(uv run python -m scripts.download_data *)",
+      "Bash(uv run python -m scripts.migrate *)",
+      "Bash(docker compose down *)",
+      "Bash(make chat *)",
+      "Bash(make ingest *)",
+      "Bash(make download *)",
+      "Bash(make db-init *)",
+      "Bash(make db-down *)",
+      "Bash(make format *)",
+      "Bash(make eval *)",
+      "Bash(make eval-* *)",
+      "Bash(uv run python -m evals.* *)",
+      "Bash(make test-integration *)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r \".tool_input.file_path // empty\"); case \"$f\" in *.py) cd \"$CLAUDE_PROJECT_DIR\" && out=$(uv run --quiet mypy . 2>&1) || { echo \"$out\" >&2; exit 2; } ;; esac",
+            "timeout": 120,
+            "statusMessage": "mypy"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cmd=$(jq -r '.tool_input.command // empty')\nprintf '%s' \"$cmd\" | grep -Eq '(^|[;&|(])[[:space:]]*git([[:space:]]+-[cC][[:space:]]+[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)' || exit 0\ncd \"$CLAUDE_PROJECT_DIR\" && out=$(make check 2>&1) || { printf 'Commit blocked: make check failed. Fix these and commit again.\\n\\n%s\\n' \"$(printf '%s' \"$out\" | tail -60)\" >&2; exit 2; }",
+            "timeout": 300,
+            "statusMessage": "make check (pre-commit)"
+          }
+        ]
+      }
+    ]
+  },
+  "enabledPlugins": {}
+}

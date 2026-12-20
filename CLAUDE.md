@@ -11,6 +11,8 @@ Use the Makefile; `make` on its own lists every target.
 - `make check`: lint + typecheck + tests. Run it before saying a change is done. A PreToolUse hook also runs it before any `git commit` and blocks the commit if it fails. Fix the reported errors; don't work around the hook. After a `git push` to a branch with an open PR, a PostToolUse hook asks Claude to update that PR's description to cover every commit in it.
 - `make test` (offline: no network, DB or Ollama needed). For a subset: `uv run pytest tests/test_reranker.py -k fallback`
 - `make typecheck`: mypy strict. A PostToolUse hook in `.claude/settings.json` also runs it after every `.py` edit and reports errors back.
+
+`.claude/settings.json` (tracked) holds only the shared hooks. Permission rules are personal: keep them in `.claude/settings.local.json`, which git ignores.
 - `make lint` / `make fix`: ruff, with rules configured in `pyproject.toml`. The code isn't ruff-formatted, so don't run `make format` unless asked; it rewrites most files.
 - `make setup`: everything from a fresh clone (deps, Postgres, Ollama + models, download, ingest); safe to re-run. `make models` alone installs/starts Ollama natively (local `OLLAMA_BASE_URL` only) and pulls every model `verbatim/llm.py` uses (`scripts/setup_ollama.py`). Ollama stays out of Docker: Docker on a Mac can't use the Apple GPU.
 - `make install` (first time, locked deps + `.env` from the template) / `make sync` (after editing dependencies)

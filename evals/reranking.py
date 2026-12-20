@@ -1,4 +1,4 @@
-"""Eval: LLM reranking (verbatim.reranker.LLMReranker, real Gemini).
+"""Eval: LLM reranking (verbatim.reranker.LLMReranker, real local model via Ollama).
 
 Each case in evals/datasets/reranking.jsonl has:
   id, flow, query
@@ -17,16 +17,16 @@ records every model call to detect that, and reports it as the `fallback` score
 A case passes when there was no fallback, recall@k >= min_recall (or, with no
 relevant chunks, the reranker returned a full top-k), and no forbidden chunk is first.
 
-Run: make eval-reranking (paid).
+Run: make eval-reranking (local, via Ollama).
 """
 
 import json
 import math
-import re
-import time
 from typing import TYPE_CHECKING, Any, cast
 
-from evals.harness import CaseResult, finish, load_cases, require_env, run_cases
+from dotenv import load_dotenv
+
+from evals.harness import CaseResult, finish, load_cases, run_cases
 
 if TYPE_CHECKING:
     from verbatim.reranker import LLMReranker
@@ -34,87 +34,48 @@ if TYPE_CHECKING:
 NAME = "reranking"
 THRESHOLD = 0.85
 DEFAULT_TOP_N = 5
-MAX_RATE_LIMIT_RETRIES = 5
-DEFAULT_RETRY_DELAY_S = 6.0
-MAX_RETRY_DELAY_S = 60.0
 
 
 # --- Model-call recording (fallback detection) -------------------------------------
 
-def rate_limit_delay(error: Exception) -> float | None:
-    """Seconds to wait before retrying if `error` is a rate limit (HTTP 429), else None.
-
-    Gemini's 429 message says "Please retry in 5.2s"; honour that (plus a second of slack).
-    Daily-quota 429s (quotaId ...PerDay...) are not retried.
-    """
-    text = str(error)
-    if getattr(error, "code", None) != 429 and "RESOURCE_EXHAUSTED" not in text:
-        return None
-    if "PerDay" in text:  # daily quota: waiting seconds won't help
-        return None
-    match = re.search(r"retry in ([\d.]+)s", text)
-    delay = float(match.group(1)) + 1 if match else DEFAULT_RETRY_DELAY_S
-    return min(delay, MAX_RETRY_DELAY_S)
-
-
-class RecordingModels:
-    """Wraps `client.models`: records each generate_content call's text or error.
-
-    Rate-limit errors are retried here, below LLMReranker, so a quota hiccup doesn't show up
-    as a reranking failure. Production LLMReranker does not retry; this eval measures ranking
-    quality, not quota. Retries are recorded on the call (only when there were any).
-    """
+class RecordingModel:
+    """Wraps the reranker's chat model: records each call's response text or error."""
 
     def __init__(self, inner: Any) -> None:
         self.inner = inner
         self.calls: list[dict[str, Any]] = []
 
-    def generate_content(self, **kwargs: Any) -> Any:
-        retries = 0
-        while True:
-            try:
-                response = self.inner.generate_content(**kwargs)
-            except Exception as e:
-                delay = rate_limit_delay(e)
-                if delay is not None and retries < MAX_RATE_LIMIT_RETRIES:
-                    retries += 1
-                    time.sleep(delay)
-                    continue
-                self.calls.append({"error": f"{type(e).__name__}: {e}", **({"retries": retries} if retries else {})})
-                raise
-            self.calls.append({"text": response.text, **({"retries": retries} if retries else {})})
-            return response
+    def invoke(self, prompt: str) -> Any:
+        try:
+            response = self.inner.invoke(prompt)
+        except Exception as e:
+            self.calls.append({"error": f"{type(e).__name__}: {e}"})
+            raise
+        self.calls.append({"text": response.text})
+        return response
 
 
-class RecordingClient:
-    def __init__(self, inner_client: Any) -> None:
-        # Keep the real client alive: google-genai closes its HTTP transport when the Client
-        # is garbage-collected, which breaks `models` even though we still hold a reference to it.
-        self.inner = inner_client
-        self.models = RecordingModels(inner_client.models)
-
-
-def instrument(reranker: "LLMReranker") -> RecordingModels:
+def instrument(reranker: "LLMReranker") -> RecordingModel:
     """Route the reranker's model calls through a recorder (idempotent); returns it with calls cleared."""
-    client: Any = reranker.client
-    if isinstance(client, RecordingClient):
-        client.models.calls.clear()
-        return client.models
-    recording = RecordingClient(client)
-    reranker.client = cast(Any, recording)
-    return recording.models
+    llm: Any = reranker.llm
+    if isinstance(llm, RecordingModel):
+        llm.calls.clear()
+        return llm
+    recording = RecordingModel(llm)
+    reranker.llm = cast(Any, recording)
+    return recording
 
 
 def detect_fallback(calls: list[dict[str, Any]], n_candidates: int) -> bool:
     """True when the last model call would have made LLMReranker fall back to the input order.
 
-    Mirrors LLMReranker._llm_rank: an exception, a None response, output that
+    Mirrors LLMReranker._llm_rank: an exception, an empty response, output that
     json.raw_decode can't read, or anything that isn't a list of usable int indices.
     """
     if not calls:
         return False
     last = calls[-1]
-    if "error" in last or last.get("text") is None:
+    if "error" in last or not last.get("text"):
         return True
     try:
         value, _ = json.JSONDecoder().raw_decode(str(last["text"]).strip())
@@ -205,7 +166,7 @@ def build_reranker() -> "LLMReranker":
 
 
 def main() -> int:
-    require_env("GEMINI_API_KEY")
+    load_dotenv()
     reranker = build_reranker()
     cases = load_cases(f"{NAME}.jsonl")
     print(f"Running {len(cases)} {NAME} cases...")

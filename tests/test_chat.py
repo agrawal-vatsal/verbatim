@@ -7,11 +7,12 @@ import pytest
 from scripts import chat
 from tests.conftest import run_main
 from verbatim.reranker import RerankerResult
+from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 CANDIDATES: list[dict[str, Any]] = [
-    {"id": "a", "content": "both", "rrf_score": 0.033, "found_by_vector": True, "found_by_keyword": True},
-    {"id": "b", "content": "vec", "rrf_score": 0.020, "found_by_vector": True, "found_by_keyword": False},
-    {"id": "c", "content": "kw", "rrf_score": 0.010, "found_by_vector": False, "found_by_keyword": True},
+    {"id": "a", "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 4, "content": "both", "rrf_score": 0.033, "found_by_vector": True, "found_by_keyword": True},
+    {"id": "b", "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 7, "content": "vec", "rrf_score": 0.020, "found_by_vector": True, "found_by_keyword": False},
+    {"id": "c", "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 9, "content": "kw", "rrf_score": 0.010, "found_by_vector": False, "found_by_keyword": True},
 ]
 EXTRACTED: dict[str, Any] = {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "search_query": "NIM guidance"}
 
@@ -21,10 +22,13 @@ class Fakes:
     extracted: dict[str, Any] = field(default_factory=lambda: dict(EXTRACTED))
     candidates: list[dict[str, Any]] = field(default_factory=lambda: list(CANDIDATES))
     log_error: Exception | None = None
+    answerable: float = 0.9
+    answerable_error: Exception | None = None
+    synth_errors: list[Exception] = field(default_factory=list)
     search_calls: list[dict[str, Any]] = field(default_factory=list)
     logged: list[dict[str, Any]] = field(default_factory=list)
     synth_calls: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
-    embedded: list[list[str]] = field(default_factory=list)
+    embedded: list[str] = field(default_factory=list)
 
     # Database
     def get_unique_companies(self) -> list[str]:
@@ -54,20 +58,27 @@ class Fakes:
         )
 
     # Synthesizer
-    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str:
-        self.synth_calls.append((question, chunks))
-        return "the answer"
+    def answerable_probability(self, question: str, chunks: list[dict[str, Any]]) -> float:
+        if self.answerable_error:
+            raise self.answerable_error
+        return self.answerable
 
-    # get_embeddings
-    def get_embeddings(self, texts: list[str]) -> list[list[float]]:
-        self.embedded.append(texts)
-        return [[0.1, 0.2]]
+    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer:
+        self.synth_calls.append((question, chunks))
+        if self.synth_errors:
+            raise self.synth_errors.pop(0)
+        return SynthesizedAnswer(text="the answer", sources=chunks)
+
+    # embed_query
+    def embed_query(self, text: str) -> list[float]:
+        self.embedded.append(text)
+        return [0.1, 0.2]
 
 
 def _patch(monkeypatch: pytest.MonkeyPatch, fakes: Fakes, prefix: dict[str, str]) -> None:
     for name, target in prefix.items():
-        if name == "get_embeddings":
-            monkeypatch.setattr(target, fakes.get_embeddings)
+        if name == "embed_query":
+            monkeypatch.setattr(target, fakes.embed_query)
         else:
             monkeypatch.setattr(target, lambda *_a, **_k: fakes)
 
@@ -80,7 +91,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
         "QueryProcessor": "scripts.chat.QueryProcessor",
         "LLMReranker": "scripts.chat.LLMReranker",
         "Synthesizer": "scripts.chat.Synthesizer",
-        "get_embeddings": "scripts.chat.get_embeddings",
+        "embed_query": "scripts.chat.embed_query",
     })
     return f
 
@@ -127,7 +138,7 @@ def test_retrieve_embeds_search_query_and_counts_signals(fakes: Fakes) -> None:
     result = manager._retrieve(EXTRACTED)
 
     assert result == CANDIDATES
-    assert fakes.embedded == [["NIM guidance"]]
+    assert fakes.embedded == ["NIM guidance"]
     call = fakes.search_calls[0]
     assert call["query_text"] == "NIM guidance"
     assert call["query_embedding"] == [0.1, 0.2]
@@ -160,14 +171,33 @@ def test_run_pipeline_happy_path(fakes: Fakes, capsys: pytest.CaptureFixture[str
     assert log["pre_ce_chunk_ids"] == ["a", "b", "c"]
     assert log["post_ce_chunk_ids"] == ["c", "b"]
     assert log["reranker_displacement"] == 0.42
+    assert log["answerable_probability"] == 0.9
     assert (log["search_overlap_count"], log["vector_signal"], log["keyword_signal"]) == (1, 1, 1)
-    stages = ["processing_time_ms", "retrieval_time_ms", "rerank_time_ms", "synthesis_time_ms"]
+    stages = ["processing_time_ms", "retrieval_time_ms", "rerank_time_ms", "answerable_time_ms", "synthesis_time_ms"]
     assert log["response_time_ms"] == sum(log[s] for s in stages)
 
     out = capsys.readouterr().out
     assert "VERBATIM RESPONSE" in out
     assert "Context: HDFC_Bank | FY26" in out
     assert "the answer" in out
+    assert "the answer\n\nSources: HDFC Bank FY26 Q2 (p. 7, 9)" in out  # citations stay out of the text
+
+
+def test_refusal_prints_no_sources(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
+    fakes.answerable = 0.01
+    chat.ChatManager().run_pipeline("What about dividends?")
+    out = capsys.readouterr().out
+    assert REFUSAL_TEXT in out and "Sources:" not in out
+
+
+def test_format_sources_groups_pages_per_transcript() -> None:
+    chunks = [
+        {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 7},
+        {"company": "HDFC_Bank", "fy": "FY25", "quarter": "Q4", "page_number": 3},
+        {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 6},
+        {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "page_number": 7},
+    ]
+    assert chat.format_sources(chunks) == "HDFC Bank FY26 Q2 (p. 6, 7); HDFC Bank FY25 Q4 (p. 3)"
 
 
 def test_run_pipeline_stops_when_extraction_fails(fakes: Fakes) -> None:
@@ -208,8 +238,33 @@ def test_run_pipeline_survives_telemetry_failure(fakes: Fakes, capsys: pytest.Ca
     assert "the answer" in out
 
 
+def test_run_pipeline_refuses_and_logs_when_chunks_cannot_answer(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.answerable = chat.ChatManager.ANSWERABLE_THRESHOLD - 0.01
+    state = chat.ChatManager().run_pipeline("What about NIM?")
+
+    assert fakes.synth_calls == []
+    assert state["answer"] == REFUSAL_TEXT
+    assert REFUSAL_TEXT in capsys.readouterr().out
+    log = fakes.logged[0]
+    assert log["answerable_probability"] == fakes.answerable
+    assert log["synthesis_time_ms"] == 0
+
+
+def test_run_pipeline_answers_when_answerability_check_fails(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.answerable_error = ConnectionError("model not found")
+    state = chat.ChatManager().run_pipeline("What about NIM?")
+
+    assert state["answer"] == "the answer"
+    assert "Answerability check unavailable, answering anyway: model not found" in capsys.readouterr().out
+    assert fakes.logged[0]["answerable_probability"] is None
+
+
 def test_log_interaction_with_no_chunks_logs_null_top_score(fakes: Fakes) -> None:
-    chat.ChatManager()._log_interaction("q", EXTRACTED, [], [], [], 0.0)
+    chat.ChatManager()._log_interaction("q", EXTRACTED, [], [], [], 0.0, None)
     assert fakes.logged[0]["top_distance"] is None
 
 
@@ -236,7 +291,7 @@ def main_fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
         "QueryProcessor": "verbatim.processor.QueryProcessor",
         "LLMReranker": "verbatim.reranker.LLMReranker",
         "Synthesizer": "verbatim.synthesizer.Synthesizer",
-        "get_embeddings": "scripts.ingest_data.get_embeddings",
+        "embed_query": "verbatim.llm.embed_query",
     })
     return f
 
@@ -248,3 +303,15 @@ def test_main_loop_answers_until_terminated(
     monkeypatch.setattr("builtins.input", _scripted_input(["", "   ", "What about NIM?", terminator]))
     run_main("scripts.chat")
     assert [q for q, _ in main_fakes.synth_calls] == ["What about NIM?"]
+
+
+def test_main_loop_survives_a_failed_question(
+    main_fakes: Fakes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main_fakes.synth_errors = [ValueError("bad JSON from model")]
+    monkeypatch.setattr("builtins.input", _scripted_input(["first?", "second?", "exit"]))
+    run_main("scripts.chat")
+    out = capsys.readouterr().out
+    assert "Couldn't answer that: ValueError: bad JSON from model" in out
+    assert [q for q, _ in main_fakes.synth_calls] == ["first?", "second?"]
+    assert "the answer" in out

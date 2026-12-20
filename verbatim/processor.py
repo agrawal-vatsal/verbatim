@@ -3,7 +3,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
+
+from verbatim.llm import chat_model
 
 if TYPE_CHECKING:
     from verbatim.db import Database
@@ -12,8 +13,7 @@ if TYPE_CHECKING:
 class QueryProcessor:
     def __init__(self, db: "Database") -> None:
         self.db = db
-        # Initialize the LangChain LLM
-        self.llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+        self.llm = chat_model(temperature=0, max_tokens=512, format="json")
 
         # Load prompt from file
         prompt_path = Path("prompts/extraction.txt")

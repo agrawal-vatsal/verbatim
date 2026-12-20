@@ -73,12 +73,13 @@ def _stats(**overrides: Any) -> dict[str, Any]:
         "company_dist": [("HDFC_Bank", 1284)],
         "queries_24h": 3,
         "latency": {
-            "avg": {"p": 320, "r": 85, "rr": 410, "s": 1840, "t": 2655},
-            "p95": {"p": 480, "r": 130, "rr": 680, "s": 2500, "t": 3790},
+            "avg": {"p": 320, "r": 85, "rr": 410, "a": 615, "s": 1840, "t": 3270},
+            "p95": {"p": 480, "r": 130, "rr": 680, "a": 905, "s": 2500, "t": 3790},
         },
         "distance": {"p50": 0.3142, "p95": 0.456},
         "retrieval_signal": {"overlap": 3.2, "vector_only": 12.4, "keyword_only": 4.4},
         "displacement": {"p50": 0.312, "p95": 0.684},
+        "answerability": {"p50": 0.8812, "p10": 0.2104, "unavailable": 1},
     }
     s.update(overrides)
     return s
@@ -104,6 +105,10 @@ def test_stats_dashboard_renders_all_sections(monkeypatch: pytest.MonkeyPatch, c
     assert "Vector only:   12.4  (62%)" in out
     assert "Keyword only:  4.4  (22%)" in out
     assert "Median (P50):  0.3120 🟢" in out
+    assert "🚦 Answerable" in out and "615ms" in out and "905ms" in out
+    assert "Median (P50):  0.8812" in out
+    assert "Low    (P10):  0.2104" in out
+    assert "Gate unavailable: 1 queries" in out
     assert "HDFC_Bank" in out and "1284 chunks" in out
 
 

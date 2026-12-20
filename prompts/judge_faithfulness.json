@@ -1,0 +1,8 @@
+{
+  "type": "noul",
+  "instructions": "The state holds a question, the transcript context a retrieval system gave a model, and the model's answer. Is every factual claim in the answer directly supported by the context? An answer that says the context lacks the information is always supported.",
+  "criteria": {
+    "true": "Every factual claim in the answer, including every number, is stated in the context.",
+    "false": "The answer contains at least one claim or number that the context does not state."
+  }
+}

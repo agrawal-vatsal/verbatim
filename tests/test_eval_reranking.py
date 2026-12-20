@@ -19,23 +19,22 @@ CASES_BY_QUERY = {c["query"]: c for c in CASES}
 PROMPT = Path("prompts/reranking.txt").read_text()
 
 
-class FakeModels:
-    """Stands in for genai `client.models`; `respond` maps the prompt to response text or raises."""
+class FakeLLM:
+    """Stands in for the reranker's chat model; `respond` maps the prompt to response text or raises."""
 
     def __init__(self, respond: Callable[[str], str | None]) -> None:
         self.respond = respond
         self.prompts: list[str] = []
 
-    def generate_content(self, **kwargs: Any) -> SimpleNamespace:
-        self.prompts.append(kwargs["contents"])
-        return SimpleNamespace(text=self.respond(kwargs["contents"]))
+    def invoke(self, prompt: str) -> SimpleNamespace:
+        self.prompts.append(prompt)
+        return SimpleNamespace(text=self.respond(prompt))
 
 
 def _reranker(respond: Callable[[str], str | None]) -> LLMReranker:
-    # Real LLMReranker (real prompt, parsing and fallback logic), fake Gemini client.
+    # Real LLMReranker (real prompt, parsing and fallback logic), fake chat model.
     r = LLMReranker.__new__(LLMReranker)
-    r.client = SimpleNamespace(models=FakeModels(respond))  # type: ignore[assignment]
-    r.model_name = "fake"
+    r.llm = FakeLLM(respond)  # type: ignore[assignment]
     r.prompt_template = PROMPT
     return r
 
@@ -45,7 +44,7 @@ def _always(text: str | None) -> Callable[[str], str | None]:
 
 
 def _raise(_prompt: str) -> str:
-    raise RuntimeError("quota exceeded")
+    raise RuntimeError("connection refused")
 
 
 def _oracle(prompt: str) -> str:
@@ -107,6 +106,7 @@ def test_default_min_recall(n_relevant: int, k: int, expected: float) -> None:
         ([{"text": "[-1, 0]"}], False),
         ([{"error": "RuntimeError: boom"}], True),
         ([{"text": None}], True),
+        ([{"text": ""}], True),
         ([{"text": "I think chunk 2 is best"}], True),
         ([{"text": '{"ranking": [2, 0]}'}], True),
         ([{"text": '["2", "0"]'}], True),
@@ -119,7 +119,7 @@ def test_detect_fallback(calls: list[dict[str, Any]], fallback: bool) -> None:
     assert reranking.detect_fallback(calls, n_candidates=3) is fallback
 
 
-@pytest.mark.parametrize("response", ["not json", None, '{"a": 1}', '["x"]'])
+@pytest.mark.parametrize("response", ["not json", None, "", '{"a": 1}', '["x"]'])
 def test_detect_fallback_agrees_with_real_reranker(response: str | None, capsys: pytest.CaptureFixture[str]) -> None:
     r = _reranker(_always(response))
     recorder = reranking.instrument(r)
@@ -134,7 +134,7 @@ def test_detect_fallback_agrees_with_real_reranker(response: str | None, capsys:
 def test_instrument_records_text_and_errors_and_is_idempotent() -> None:
     r = _reranker(_always("[1, 0]"))
     recorder = reranking.instrument(r)
-    recorder.generate_content(contents="p1")
+    recorder.invoke("p1")
     assert recorder.calls == [{"text": "[1, 0]"}]
 
     again = reranking.instrument(r)
@@ -143,8 +143,8 @@ def test_instrument_records_text_and_errors_and_is_idempotent() -> None:
     failing = _reranker(_raise)
     rec = reranking.instrument(failing)
     with pytest.raises(RuntimeError):
-        rec.generate_content(contents="p")
-    assert rec.calls == [{"error": "RuntimeError: quota exceeded"}]
+        rec.invoke("p")
+    assert rec.calls == [{"error": "RuntimeError: connection refused"}]
 
 
 # --- evaluate_case ---------------------------------------------------------------------
@@ -167,7 +167,7 @@ def test_evaluate_case_sends_query_and_all_chunks_in_prompt() -> None:
     case = CASES_BY_ID["fewer_candidates_than_top_n"]
     r = _reranker(_oracle)
     reranking.evaluate_case(case, r)
-    prompt = r.client.models.inner.prompts[0]  # type: ignore[attr-defined]
+    prompt = r.llm.inner.prompts[0]  # type: ignore[attr-defined]
     assert f'User Query: "{case["query"]}"' in prompt
     for i, chunk in enumerate(case["candidates"]):
         assert f"[{i}] {chunk['content']}" in prompt
@@ -180,7 +180,7 @@ def test_evaluate_case_fails_on_fallback_even_if_order_is_fine() -> None:
     assert not result.passed
     assert result.scores["fallback"] == 1.0
     assert result.scores["recall_at_k"] == 1.0
-    assert result.details["model_calls"] == [{"error": "RuntimeError: quota exceeded"}]
+    assert result.details["model_calls"] == [{"error": "RuntimeError: connection refused"}]
 
 
 def test_evaluate_case_fails_when_relevant_chunk_not_promoted() -> None:
@@ -276,14 +276,7 @@ def test_main_fails_when_every_call_falls_back(monkeypatch: pytest.MonkeyPatch, 
     assert json.loads(report_path.read_text())["summary"]["scores"]["fallback"] == 1.0
 
 
-def test_main_requires_gemini_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GEMINI_API_KEY")
-    with pytest.raises(SystemExit, match="GEMINI_API_KEY"):
-        reranking.main()
-
-
-def test_build_reranker_constructs_real_class(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("verbatim.reranker.genai.Client", lambda api_key: SimpleNamespace(models=None))
+def test_build_reranker_constructs_real_class() -> None:
     assert isinstance(reranking.build_reranker(), LLMReranker)
 
 
@@ -325,102 +318,6 @@ def test_dataset_covers_every_flow() -> None:
         "long_chunks", "relevant_exceeds_k", "control",
     }
     assert any(len(c["content"]) > 1000 for case in CASES for c in case["candidates"])
-
-
-def test_instrument_keeps_the_real_client_alive() -> None:
-    """google-genai closes its transport when the Client is garbage-collected; the wrapper must keep it."""
-    import gc
-
-    class ClosingModels:
-        closed = False
-
-        def generate_content(self, **_: Any) -> SimpleNamespace:
-            if self.closed:
-                raise RuntimeError("Cannot send a request, as the client has been closed.")
-            return SimpleNamespace(text="[0]")
-
-    class ClosingClient:
-        def __init__(self) -> None:
-            self.models = ClosingModels()
-
-        def __del__(self) -> None:
-            self.models.closed = True
-
-    reranker = LLMReranker.__new__(LLMReranker)
-    reranker.client = ClosingClient()  # type: ignore[assignment]
-    reranker.model_name = "fake"
-    reranker.prompt_template = "{query}\n{chunks}"
-
-    recorder = reranking.instrument(reranker)
-    gc.collect()
-    reranker.rerank("q", [{"id": "a", "content": "x"}], top_n=1)
-
-    assert recorder.calls == [{"text": "[0]"}]
-
-
-class _QuotaError(Exception):
-    code = 429
-
-
-@pytest.mark.parametrize(
-    ("error", "expected"),
-    [
-        (_QuotaError("429 RESOURCE_EXHAUSTED ... Please retry in 5.25s."), 6.25),
-        (RuntimeError("429 RESOURCE_EXHAUSTED, no hint"), reranking.DEFAULT_RETRY_DELAY_S),
-        (_QuotaError("Please retry in 500s."), reranking.MAX_RETRY_DELAY_S),
-        (RuntimeError("500 internal error"), None),
-        (_QuotaError("RESOURCE_EXHAUSTED quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier, retry in 30s"), None),
-        (ValueError("bad json"), None),
-    ],
-)
-def test_rate_limit_delay(error: Exception, expected: float | None) -> None:
-    assert reranking.rate_limit_delay(error) == expected
-
-
-class _FlakyModels:
-    def __init__(self, failures: int) -> None:
-        self.failures = failures
-
-    def generate_content(self, **_: Any) -> SimpleNamespace:
-        if self.failures:
-            self.failures -= 1
-            raise _QuotaError("RESOURCE_EXHAUSTED. Please retry in 2s.")
-        return SimpleNamespace(text="[0]")
-
-
-def test_recording_models_retries_rate_limits_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
-    slept: list[float] = []
-    monkeypatch.setattr("time.sleep", slept.append)
-    models = reranking.RecordingModels(_FlakyModels(failures=2))
-
-    assert models.generate_content(model="m", contents="c").text == "[0]"
-    assert slept == [3.0, 3.0]
-    assert models.calls == [{"text": "[0]", "retries": 2}]
-
-
-def test_recording_models_gives_up_after_max_retries(monkeypatch: pytest.MonkeyPatch) -> None:
-    slept: list[float] = []
-    monkeypatch.setattr("time.sleep", slept.append)
-    models = reranking.RecordingModels(_FlakyModels(failures=99))
-
-    with pytest.raises(_QuotaError):
-        models.generate_content(model="m", contents="c")
-    assert len(slept) == reranking.MAX_RATE_LIMIT_RETRIES
-    assert models.calls[0]["retries"] == reranking.MAX_RATE_LIMIT_RETRIES
-    assert models.calls[0]["error"].startswith("_QuotaError")
-
-
-def test_recording_models_does_not_retry_other_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("time.sleep", lambda _s: pytest.fail("should not sleep"))
-
-    class Broken:
-        def generate_content(self, **_: Any) -> Any:
-            raise RuntimeError("500 internal")
-
-    models = reranking.RecordingModels(Broken())
-    with pytest.raises(RuntimeError):
-        models.generate_content()
-    assert models.calls == [{"error": "RuntimeError: 500 internal"}]
 
 
 def test_each_case_keeps_its_own_model_calls() -> None:

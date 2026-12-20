@@ -1,11 +1,20 @@
 import json
+import sys
 import time
 from pathlib import Path
 
 import httpx
 
+PDF_MAGIC = b"%PDF-"
 
-def download_transcripts() -> None:
+
+def _is_pdf(path: Path) -> bool:
+    with open(path, "rb") as f:
+        return f.read(len(PDF_MAGIC)) == PDF_MAGIC
+
+
+def download_transcripts() -> list[str]:
+    """Download every manifest entry; return the filenames that failed."""
     transcript_dir = Path("data/raw/transcripts")
     transcript_dir.mkdir(parents=True, exist_ok=True)
 
@@ -21,8 +30,8 @@ def download_transcripts() -> None:
         data = json.load(f)
 
     transcripts = data.get("transcripts", [])
+    failed: list[str] = []
 
-    # Increase max_redirects for L&T and add a timeout
     with httpx.Client(
             follow_redirects=True, headers=HEADERS, max_redirects=20, timeout=30.0
             ) as client:
@@ -31,16 +40,27 @@ def download_transcripts() -> None:
             filepath = transcript_dir / filename
 
             if filepath.exists():
-                print(f"Skipping {filename}, already exists.")
-                continue
+                if _is_pdf(filepath):
+                    print(f"Skipping {filename}, already exists.")
+                    continue
+                print(f"⚠️  {filename} exists but is not a PDF, re-downloading.")
 
             print(f"Downloading {filename}...")
             try:
                 response = client.get(entry["url"])
                 response.raise_for_status()
 
-                with open(filepath, "wb") as f:
-                    f.write(response.content)
+                # Sites often answer a moved or blocked file with a 200 HTML page.
+                if not response.content.startswith(PDF_MAGIC):
+                    content_type = response.headers.get("content-type", "unknown")
+                    print(
+                        f"❌ Failed {filename}: response is not a PDF "
+                        f"({content_type}) at {entry['url']}"
+                        )
+                    failed.append(filename)
+                    continue
+
+                filepath.write_bytes(response.content)
                 print(f"✅ Saved to {filepath}")
 
                 # Polite delay to avoid rate limiting
@@ -50,13 +70,21 @@ def download_transcripts() -> None:
                 print(
                     f"❌ Failed to download {filename}: {e.response.status_code} at {entry['url']}"
                     )
+                failed.append(filename)
             except httpx.TooManyRedirects:
                 print(
                     f"❌ Failed {filename}: Too many redirects. Check URL or session requirements."
                     )
+                failed.append(filename)
             except Exception as e:
                 print(f"❌ Unexpected error for {filename}: {str(e)}")
+                failed.append(filename)
+
+    return failed
 
 
 if __name__ == "__main__":
-    download_transcripts()
+    failures = download_transcripts()
+    if failures:
+        print(f"\n{len(failures)} of the manifest's files failed: {', '.join(failures)}")
+        sys.exit(1)

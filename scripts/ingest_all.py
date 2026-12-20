@@ -1,7 +1,8 @@
 from pathlib import Path
 
-from scripts.ingest_data import get_chunks_from_pdf, get_embeddings, parse_metadata
+from scripts.ingest_data import get_chunks_from_pdf, parse_metadata
 from verbatim.db import Database
+from verbatim.llm import embed_documents
 
 
 def ingest_all_transcripts(directory_path: str) -> None:
@@ -43,10 +44,10 @@ def ingest_all_transcripts(directory_path: str) -> None:
                 print(f"   ⚠️ No text extracted from {pdf_path.name}. Moving on.")
                 continue
 
-            # 4. Generate Embeddings via OpenAI (Batching the whole file)
+            # 4. Generate Embeddings locally via Ollama (Batching the whole file)
             texts = [c["content"] for c in chunks]
             print(f"   🧠 Generating {len(texts)} embeddings...")
-            embeddings = get_embeddings(texts)
+            embeddings = embed_documents(texts)
 
             # 5. Save to Database using the High-Speed COPY method
             count = db.insert_transcript_chunks(chunks, embeddings)

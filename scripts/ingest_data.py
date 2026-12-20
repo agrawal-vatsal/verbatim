@@ -1,13 +1,12 @@
-import os
 from pathlib import Path
 from typing import Any, Dict, List
 
 import pdfplumber
 from dotenv import load_dotenv
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from openai import OpenAI
 
 from verbatim.db import Database
+from verbatim.llm import embed_documents
 
 load_dotenv()
 
@@ -67,20 +66,6 @@ def get_chunks_from_pdf(file_path: Path, metadata: dict[str, str]) -> List[Dict[
 
     return chunks
 
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-
-def get_embeddings(texts: List[str]) -> List[List[float]]:
-    """
-    Sends a list of strings to OpenAI and returns a list of 1536-dim vectors.
-    """
-    response = client.embeddings.create(
-        input=texts,
-        model="text-embedding-3-small"
-    )
-    # Extract the vectors from the response object
-    return [e.embedding for e in response.data]
-
-
 # Keep your __main__ test block to verify the new logic
 if __name__ == "__main__":
     db = Database()
@@ -94,14 +79,14 @@ if __name__ == "__main__":
         all_chunks = get_chunks_from_pdf(pdf_path, meta)
 
         # --- THE SMOKE TEST SLICE ---
-        # Only take the first 3 chunks to save costs
+        # Only take the first 3 chunks to keep the smoke test quick
         test_chunks = all_chunks[:3]
         print(f"📦 Selected {len(test_chunks)} chunks for testing.")
 
         # 4. Generate Embeddings (only for these 3)
         texts = [c["content"] for c in test_chunks]
-        print("🧠 Calling OpenAI for embeddings...")
-        embeddings = get_embeddings(texts)
+        print("🧠 Embedding locally via Ollama...")
+        embeddings = embed_documents(texts)
 
         # 5. Save to DB
         count = db.insert_transcript_chunks(test_chunks, embeddings)

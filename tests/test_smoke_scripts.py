@@ -55,26 +55,26 @@ class _RetrievalDB:
 
 
 @pytest.fixture
-def retrieval_fakes(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    embedded: list[list[str]] = []
+def retrieval_fakes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    embedded: list[str] = []
 
-    def fake_embeddings(texts: list[str]) -> list[list[float]]:
-        embedded.append(texts)
-        return [[0.3]]
+    def fake_embed_query(text: str) -> list[float]:
+        embedded.append(text)
+        return [0.3]
 
     _RetrievalDB.calls = []
     for target in ("verbatim.db.Database", "scripts.test_retrieval.Database"):
         monkeypatch.setattr(target, _RetrievalDB)
-    for target in ("scripts.ingest_data.get_embeddings", "scripts.test_retrieval.get_embeddings"):
-        monkeypatch.setattr(target, fake_embeddings)
+    for target in ("verbatim.llm.embed_query", "scripts.test_retrieval.embed_query"):
+        monkeypatch.setattr(target, fake_embed_query)
     return embedded
 
 
-def test_retrieval_prints_top_chunks(retrieval_fakes: list[list[str]], capsys: pytest.CaptureFixture[str]) -> None:
+def test_retrieval_prints_top_chunks(retrieval_fakes: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     retrieval_script.ask_verbatim("NIM guidance?")
     out = capsys.readouterr().out
 
-    assert retrieval_fakes == [["NIM guidance?"]]
+    assert retrieval_fakes == ["NIM guidance?"]
     assert _RetrievalDB.calls == [([0.3], 3)]
     assert "RESULT 1 | Distance: 0.21" in out
     assert "Source: HDFC_Bank FY25 Q3 (p. 4)" in out
@@ -89,8 +89,8 @@ def test_retrieval_prints_top_chunks(retrieval_fakes: list[list[str]], capsys: p
     ],
 )
 def test_retrieval_main_uses_argv_or_default(
-    retrieval_fakes: list[list[str]], monkeypatch: pytest.MonkeyPatch, argv: list[str], expected_question: str
+    retrieval_fakes: list[str], monkeypatch: pytest.MonkeyPatch, argv: list[str], expected_question: str
 ) -> None:
     monkeypatch.setattr("sys.argv", argv)
     run_main("scripts.test_retrieval")
-    assert retrieval_fakes == [[expected_question]]
+    assert retrieval_fakes == [expected_question]

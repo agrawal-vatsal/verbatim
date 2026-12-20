@@ -1,11 +1,11 @@
 """End-to-end eval of the query pipeline against the real database.
 
-Drives ChatManager's stages (_extract, _retrieve, _rerank, _synthesize) for each
+Drives ChatManager's stages (_extract, _retrieve, _rerank, _check_answerable, _synthesize) for each
 case and checks guardrails, scope filtering and citations. It deliberately skips
 _log_interaction / run_pipeline so evals never write to query_logs.
 
 Needs: make db-up && make db-init && make download && make ingest
-Run:   make eval-pipeline   (paid: OpenAI + Gemini calls per case)
+Run:   make eval-pipeline   (local: Ollama calls per case)
 """
 
 import argparse
@@ -14,15 +14,19 @@ from typing import Any, Protocol
 from evals import harness
 from evals.harness import CaseResult, finish, load_cases, require_env, run_cases
 from evals.synthesis import (
+    Citation,
     citation_key,
     citations_valid,
     is_refusal,
     keyword_recall,
     normalize_company,
     parse_citations,
+    source_citations,
 )
 from verbatim.db import Database
+from verbatim.graph import gate_passes
 from verbatim.reranker import RerankerResult
+from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 NAME = "pipeline"
 DEFAULT_THRESHOLD = 0.8
@@ -35,6 +39,7 @@ STAGES = ("extract", "retrieve")  # stages that can stop the pipeline early
 
 class ManagerLike(Protocol):
     latencies: dict[str, int]
+    ANSWERABLE_THRESHOLD: float
 
     def _extract(self, user_input: str) -> dict[str, Any] | None: ...
 
@@ -42,7 +47,9 @@ class ManagerLike(Protocol):
 
     def _rerank(self, query: str, candidates: list[dict[str, Any]]) -> RerankerResult: ...
 
-    def _synthesize(self, user_input: str, chunks: list[dict[str, Any]]) -> str: ...
+    def _check_answerable(self, user_input: str, chunks: list[dict[str, Any]]) -> float | None: ...
+
+    def _synthesize(self, user_input: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer: ...
 
 
 # --- Graders -----------------------------------------------------------------------
@@ -86,9 +93,8 @@ def chunks_in_scope(chunks: list[dict[str, Any]], expected: dict[str, Any]) -> f
     return 1.0 if ok else 0.0
 
 
-def citations_in_scope(answer: str, expected: dict[str, Any]) -> float:
+def citations_in_scope(citations: list[Citation], expected: dict[str, Any]) -> float:
     filters = _scope_filters(expected)
-    citations, _ = parse_citations(answer)
     for c in citations:
         company, fy, quarter, _page = citation_key(c)
         actual = {"company": company, "fy": fy, "quarter": quarter}
@@ -126,19 +132,26 @@ def evaluate_case(case: dict[str, Any], manager: ManagerLike) -> CaseResult:
         else:
             reranked = manager._rerank(str(extracted["search_query"]), candidates)
             chunks = reranked["chunks"]
-            answer = manager._synthesize(question, chunks)
-            citations, malformed = parse_citations(answer)
+            probability = manager._check_answerable(question, chunks)
+            gated = not gate_passes(probability, manager.ANSWERABLE_THRESHOLD)
+            result = SynthesizedAnswer(text=REFUSAL_TEXT, sources=[]) if gated else manager._synthesize(question, chunks)
+            answer = result["text"]
+            citations = source_citations(result["sources"])
+            inline, inline_malformed = parse_citations(answer)
             details.update({
                 "final_sources": [[c["company"], c["fy"], c["quarter"], c["page_number"]] for c in chunks],
                 "displacement": reranked["displacement_score"],
+                "answerable_probability": probability,
+                "gated": gated,
                 "answer": answer,
                 "citations": [list(c) for c in citations],
-                "malformed_citations": malformed,
+                "inline_citations": [list(c) for c in inline] + inline_malformed,
             })
             scores["scope_respected_candidates"] = chunks_in_scope(candidates, expected_scope)
             scores["scope_respected_chunks"] = chunks_in_scope(chunks, expected_scope)
-            scores["scope_respected_citations"] = citations_in_scope(answer, expected_scope)
-            scores["citations_valid"] = citations_valid(citations, malformed, chunks)
+            scores["scope_respected_citations"] = citations_in_scope(citations, expected_scope)
+            scores["citations_valid"] = citations_valid(citations, [], chunks)
+            scores["text_free_of_citations"] = 0.0 if inline or inline_malformed else 1.0
             scores["answer_nonempty"] = 1.0 if answer.strip() else 0.0
             if case.get("expect_not_found"):
                 scores["refusal_correct"] = 1.0 if is_refusal(answer) else 0.0
@@ -170,16 +183,15 @@ def preflight() -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="End-to-end pipeline eval against the real DB (paid).")
+    parser = argparse.ArgumentParser(description="End-to-end pipeline eval against the real DB (local, via Ollama).")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="minimum pass rate")
     args = parser.parse_args(argv)
 
-    require_env("DATABASE_URL", "OPENAI_API_KEY", "GEMINI_API_KEY")
+    require_env("DATABASE_URL")
     problem = preflight()
     if problem:
         raise SystemExit(problem)
 
-    # Imported here: scripts.chat builds an OpenAI client at import time, which needs the key checked above.
     from scripts.chat import ChatManager
 
     manager = ChatManager()

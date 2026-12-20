@@ -4,16 +4,15 @@ from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
 
 from dotenv import load_dotenv
 
-from scripts.ingest_data import get_embeddings
-
 # Project Imports
 from verbatim.db import Database
 from verbatim.graph import PipelineState, build_pipeline_graph, run_graph
+from verbatim.llm import embed_query
 from verbatim.processor import QueryProcessor
 from verbatim.reranker import LLMReranker, RerankerResult
-from verbatim.synthesizer import Synthesizer
+from verbatim.synthesizer import SynthesizedAnswer, Synthesizer
 
-# Load API Keys from .env
+# Load DATABASE_URL and OLLAMA_* settings from .env
 load_dotenv()
 
 # Type variable for the decorator to preserve function signatures
@@ -38,6 +37,17 @@ def track_latency(func: F) -> F:
     return cast(F, wrapper)
 
 
+def format_sources(chunks: List[Dict[str, Any]]) -> str:
+    """One entry per transcript, e.g. "HDFC Bank FY26 Q2 (p. 6, 7)"."""
+    pages: Dict[tuple[str, str, str], List[int]] = {}
+    for c in chunks:
+        pages.setdefault((c["company"], c["fy"], c["quarter"]), []).append(int(c["page_number"]))
+    return "; ".join(
+        f"{company.replace('_', ' ')} {fy} {quarter} (p. {', '.join(map(str, sorted(set(p))))})"
+        for (company, fy, quarter), p in pages.items()
+    )
+
+
 class ChatManager:
     # ---------------------------------------------------------
     # Configuration: The Funnel Strategy
@@ -47,6 +57,12 @@ class ChatManager:
 
     WEIGHT_VEC: float = 1
     WEIGHT_KW: float = 1
+
+    # Below this answerability probability the pipeline refuses instead of synthesizing.
+    # On evals/datasets/synthesis.jsonl, unanswerable cases scored <= 0.18, the partial case 0.69 and
+    # answerable cases >= 0.90. It sits low in that gap because a wrong refusal hides an answer, while
+    # a wrong pass still reaches the synthesis prompt's own refusal rule.
+    ANSWERABLE_THRESHOLD: float = 0.3
 
     # ---------------------------------------------------------
 
@@ -61,8 +77,10 @@ class ChatManager:
             extract=self._extract,
             retrieve=self._retrieve,
             rerank=self._rerank,
+            check_answerable=self._check_answerable,
             synthesize=self._synthesize,
             log=self._log_interaction,
+            answerable_threshold=self.ANSWERABLE_THRESHOLD,
         )
 
     @track_latency
@@ -86,8 +104,7 @@ class ChatManager:
     def _retrieve(self, extracted: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Phase 2: Hybrid Retrieval (The 'Fast' Stage)."""
         search_query: str = cast(str, extracted["search_query"])
-        # get_embeddings typically returns a list of lists
-        query_vector: List[float] = get_embeddings([search_query])[0]
+        query_vector: List[float] = embed_query(search_query)
 
         candidates: List[Dict[str, Any]] = self.db.search_hybrid_rrf(
             query_text=search_query,
@@ -123,7 +140,16 @@ class ChatManager:
         return self.reranker.rerank(query, candidates, top_n=self.FINAL_TOP_K)
 
     @track_latency
-    def _synthesize(self, user_input: str, chunks: List[Dict[str, Any]]) -> str:
+    def _check_answerable(self, user_input: str, chunks: List[Dict[str, Any]]) -> Optional[float]:
+        """Phase 4a: Answerability gate. Like the reranker, it never blocks an answer on its own failure."""
+        try:
+            return self.synthesizer.answerable_probability(user_input, chunks)
+        except Exception as e:
+            print(f"⚠️ Answerability check unavailable, answering anyway: {e}")
+            return None
+
+    @track_latency
+    def _synthesize(self, user_input: str, chunks: List[Dict[str, Any]]) -> SynthesizedAnswer:
         """Phase 4: Final Synthesis."""
         return self.synthesizer.generate_answer(user_input, chunks)
 
@@ -135,6 +161,7 @@ class ChatManager:
             pre_ce_ids: List[str],
             post_ce_ids: List[str],
             displacement_score: float,
+            answerable_probability: Optional[float],
         ) -> None:
         """Phase 5: Telemetry Persistence."""
         total_time: int = sum(self.latencies.values())
@@ -152,6 +179,7 @@ class ChatManager:
             "processing_time_ms": self.latencies.get('_extract', 0),
             "retrieval_time_ms": self.latencies.get('_retrieve', 0),
             "rerank_time_ms": self.latencies.get('_rerank', 0),
+            "answerable_time_ms": self.latencies.get('_check_answerable', 0),
             "synthesis_time_ms": self.latencies.get('_synthesize', 0),
             "response_time_ms": total_time,
             "search_overlap_count": self.search_stats.get("overlap", 0),
@@ -160,13 +188,14 @@ class ChatManager:
             "pre_ce_chunk_ids": pre_ce_ids,
             "post_ce_chunk_ids": post_ce_ids,
             "reranker_displacement": displacement_score,
+            "answerable_probability": answerable_probability,
         }
         try:
             self.db.log_query(telemetry)
         except Exception as e:
             print(f"⚠️ Telemetry logging failed: {e}")
 
-    def _display_result(self, answer: str, extracted: Dict[str, Any]) -> None:
+    def _display_result(self, answer: str, extracted: Dict[str, Any], sources: List[Dict[str, Any]]) -> None:
         """Phase 5: UI Output."""
         company: str = cast(str, extracted.get('company', 'Unknown'))
         fy: str = cast(str, extracted.get('fy', 'All Time'))
@@ -175,6 +204,8 @@ class ChatManager:
         print(f"Context: {company} | {fy}")
         print("-" * 50)
         print(answer)
+        if sources:
+            print(f"\nSources: {format_sources(sources)}")
         print(f"{'=' * 50}\n")
 
     def run_pipeline(self, user_input: str) -> PipelineState:
@@ -187,7 +218,7 @@ class ChatManager:
             print("⚠️ No relevant data found.")
         extracted = state.get("extracted")
         if "answer" in state and extracted is not None:
-            self._display_result(state["answer"], extracted)
+            self._display_result(state["answer"], extracted, state.get("sources", []))
         return state
 
 
@@ -202,3 +233,6 @@ if __name__ == "__main__":
                 manager.run_pipeline(prompt)
         except (KeyboardInterrupt, EOFError):
             break
+        except Exception as e:
+            # One failed question (e.g. a malformed model reply) shouldn't end the session.
+            print(f"❌ Couldn't answer that: {type(e).__name__}: {e}")

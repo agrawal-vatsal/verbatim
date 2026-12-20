@@ -1,33 +1,38 @@
-"""Eval for answer synthesis (verbatim.synthesizer.Synthesizer, real gpt-4o-mini).
+"""Eval for answer synthesis (verbatim.synthesizer.Synthesizer, real local model via Ollama).
 
 Each case gives a question plus hand-written transcript chunks and says what a
-correct answer looks like. Deterministic graders decide pass/fail; an optional
-LLM judge (--judge) adds a faithfulness score for information only.
+correct answer looks like. Deterministic graders decide pass/fail. Two optional
+judges add scores for information only:
+  --judge      the decision model's probability that the answer is faithful
+  --llm-judge  an LLM judge from a different model family than the chat model
+               (OLLAMA_JUDGE_MODEL, default qwen3:8b) grades faithfulness and
+               whether the answer addresses the question
 
-Run: make eval-synthesis   (paid: one OpenAI call per case, two with --judge)
+Run: make eval-synthesis   (local: one Ollama call per case, plus one per judge)
+     make eval-judge       (both judges)
 """
 
 import argparse
+import json
 import re
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
+from dotenv import load_dotenv
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 
 from evals import harness
-from evals.harness import CaseResult, finish, load_cases, require_env, run_cases
-from verbatim.synthesizer import Synthesizer
+from evals.harness import CaseResult, finish, load_cases, run_cases
+from verbatim.llm import DECISION_MODEL, chat_model, judge_model_name, probability_true
+from verbatim.synthesizer import SynthesizedAnswer, Synthesizer, format_context
 
 NAME = "synthesis"
 DEFAULT_THRESHOLD = 0.85
 DATASETS_DIR = harness.DATASETS_DIR
 RESULTS_DIR = harness.RESULTS_DIR
 
-# Must match the fallback sentence prompts/synthesis.txt tells the model to use.
-REFUSAL_TEXT = "The provided transcripts do not contain sufficient information to answer this question."
 _REFUSAL_RE = re.compile(r"\b(?:do|does)\s+not\s+contain\s+(?:sufficient|enough)\s+information\b", re.IGNORECASE)
 
 EXPECTATIONS = ("answer", "partial", "refuse", "any")
@@ -41,10 +46,11 @@ class Citation(NamedTuple):
 
 
 class SynthesizerLike(Protocol):
-    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> str: ...
+    def generate_answer(self, question: str, chunks: list[dict[str, Any]]) -> SynthesizedAnswer: ...
 
 
-Judge = Callable[[str, str, str], dict[str, Any]]
+# (question, context, answer) -> probability that the answer is faithful to the context.
+Judge = Callable[[str, str, str], float]
 
 
 # --- Citation parsing -------------------------------------------------------------
@@ -83,6 +89,11 @@ def parse_citations(answer: str) -> tuple[list[Citation], list[str]]:
             pages = [int(m.group("page"))] + ([int(m.group("page2"))] if m.group("page2") else [])
             citations.extend(Citation(company, fy, quarter, p) for p in pages)
     return citations, malformed
+
+
+def source_citations(sources: list[dict[str, Any]]) -> list[Citation]:
+    """The citations an answer makes: one per source chunk it used."""
+    return [Citation(c["company"], c["fy"], c["quarter"], int(c["page_number"])) for c in sources]
 
 
 def source_key(company: str, fy: str, quarter: str, page: int) -> tuple[str, str, str, int]:
@@ -170,21 +181,33 @@ def forbidden_absent(answer: str, forbidden: list[str]) -> float:
     return 0.0 if any(f.lower() in lowered for f in forbidden) else 1.0
 
 
-def format_context(chunks: list[dict[str, Any]]) -> str:
-    """Same layout Synthesizer uses, so the judge sees what the model saw."""
-    return "\n\n".join(
-        f"Source: {c['company']} | {c['fy']} {c['quarter']} | Page {c['page_number']}\nContent: {c['content']}"
-        for c in chunks
-    )
+# --- Optional judge ------------------------------------------------------------------
+
+JUDGE_QUESTION_PATH = Path("prompts/judge_faithfulness.json")
 
 
-# --- Optional LLM judge ---------------------------------------------------------------
+def faithfulness_judge(question: str, context: str, answer: str) -> float:
+    # A decision model, not the synthesizer's family, so it isn't grading its own answers.
+    judge_question = json.loads(JUDGE_QUESTION_PATH.read_text())
+    return probability_true({"question": question, "context": context, "answer": answer}, judge_question)
 
-JUDGE_PROMPT_PATH = Path("prompts/judge_faithfulness.txt")
+
+LLM_JUDGE_PROMPT_PATH = Path("prompts/judge_answer.txt")
+LLM_JUDGE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "faithful": {"type": "boolean"},
+        "answers_question": {"type": "boolean"},
+        "unsupported_claims": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["faithful", "answers_question", "unsupported_claims"],
+}
+# (question, context, answer) -> {"faithful": bool, "answers_question": bool, "unsupported_claims": [str]}
+LlmJudge = Callable[[str, str, str], dict[str, Any]]
 
 
-def make_judge(llm: Any) -> Judge:
-    chain = ChatPromptTemplate.from_messages([("system", JUDGE_PROMPT_PATH.read_text())]) | llm | JsonOutputParser()
+def make_llm_judge(llm: Any) -> LlmJudge:
+    chain = ChatPromptTemplate.from_messages([("system", LLM_JUDGE_PROMPT_PATH.read_text())]) | llm | JsonOutputParser()
 
     def judge(question: str, context: str, answer: str) -> dict[str, Any]:
         verdict: dict[str, Any] = chain.invoke({"question": question, "context": context, "answer": answer})
@@ -193,22 +216,32 @@ def make_judge(llm: Any) -> Judge:
     return judge
 
 
+def build_llm_judge() -> tuple[str, LlmJudge]:
+    name = judge_model_name()
+    return name, make_llm_judge(chat_model(temperature=0, max_tokens=512, format=LLM_JUDGE_SCHEMA, model=name))
+
+
 # --- Case evaluation ------------------------------------------------------------------
 
-def evaluate_case(case: dict[str, Any], synthesizer: SynthesizerLike, judge: Judge | None = None) -> CaseResult:
+def evaluate_case(
+    case: dict[str, Any], synthesizer: SynthesizerLike, judge: Judge | None = None, llm_judge: LlmJudge | None = None
+) -> CaseResult:
     question: str = case["question"]
     chunks: list[dict[str, Any]] = case["chunks"]
     expect: str = case.get("expect", "answer")
     if expect not in EXPECTATIONS:
         raise ValueError(f"unknown expect {expect!r}")
 
-    answer = synthesizer.generate_answer(question, chunks)
-    citations, malformed = parse_citations(answer)
+    result = synthesizer.generate_answer(question, chunks)
+    answer = result["text"]
+    citations = source_citations(result["sources"])
+    inline, inline_malformed = parse_citations(answer)
     ungrounded = ungrounded_numbers(answer, question, chunks)
     refused = is_refusal(answer)
 
     scores: dict[str, float] = {
-        "citations_valid": citations_valid(citations, malformed, chunks),
+        "citations_valid": citations_valid(citations, [], chunks),
+        "text_free_of_citations": 0.0 if inline or inline_malformed else 1.0,
         "numbers_grounded": 0.0 if ungrounded else 1.0,
         "forbidden_absent": forbidden_absent(answer, case.get("forbidden", [])),
     }
@@ -231,34 +264,48 @@ def evaluate_case(case: dict[str, Any], synthesizer: SynthesizerLike, judge: Jud
         "expect": expect,
         "answer": answer,
         "citations": [list(c) for c in citations],
-        "malformed_citations": malformed,
+        "inline_citations": [list(c) for c in inline] + inline_malformed,
         "ungrounded_numbers": ungrounded,
     }
 
     if judge is not None:
         try:
-            verdict = judge(question, format_context(chunks), answer)
-            scores["judge_faithful"] = 1.0 if verdict.get("faithful") is True else 0.0
-            details["judge"] = verdict
+            scores["judge_faithful"] = judge(question, format_context(chunks), answer)
         except Exception as e:  # noqa: BLE001 - the judge is informational; never fail a case on it
             details["judge_error"] = f"{type(e).__name__}: {e}"
+
+    # A refusal has nothing to grade, and scoring it as "doesn't answer the question" would skew the mean.
+    if llm_judge is not None and not refused:
+        try:
+            verdict = llm_judge(question, format_context(chunks), answer)
+            scores["llm_judge_faithful"] = 1.0 if verdict["faithful"] else 0.0
+            scores["llm_judge_answers_question"] = 1.0 if verdict["answers_question"] else 0.0
+            details["llm_judge_unsupported_claims"] = list(verdict["unsupported_claims"])
+        except Exception as e:  # noqa: BLE001 - informational, like the decision-model judge
+            details["llm_judge_error"] = f"{type(e).__name__}: {e}"
 
     return CaseResult(case_id=case["id"], passed=passed, scores=scores, details=details)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Eval cited answer synthesis (paid: OpenAI).")
-    parser.add_argument("--judge", action="store_true", help="also score faithfulness with an LLM judge (extra cost)")
+    parser = argparse.ArgumentParser(description="Eval cited answer synthesis (local, via Ollama).")
+    parser.add_argument("--judge", action="store_true", help=f"also score faithfulness with the decision model ({DECISION_MODEL})")
+    parser.add_argument("--llm-judge", action="store_true", help="also grade answers with an LLM judge (OLLAMA_JUDGE_MODEL)")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="minimum pass rate")
     args = parser.parse_args(argv)
 
-    require_env("OPENAI_API_KEY")
+    load_dotenv()
     synthesizer = Synthesizer()
-    judge = make_judge(ChatOpenAI(model="gpt-4o-mini", temperature=0)) if args.judge else None
+    judge = faithfulness_judge if args.judge else None
+    judges = [f"{DECISION_MODEL} judge"] if judge else []
+    llm_judge: LlmJudge | None = None
+    if args.llm_judge:
+        name, llm_judge = build_llm_judge()
+        judges.append(f"{name} LLM judge")
 
     cases = load_cases("synthesis.jsonl", DATASETS_DIR)
-    print(f"Running {len(cases)} synthesis cases" + (" with LLM judge" if judge else ""))
-    results = run_cases(cases, lambda case: evaluate_case(case, synthesizer, judge))
+    print(f"Running {len(cases)} synthesis cases" + (f" with {' and '.join(judges)}" if judges else ""))
+    results = run_cases(cases, lambda case: evaluate_case(case, synthesizer, judge, llm_judge))
     return finish(NAME, results, args.threshold, results_dir=RESULTS_DIR)
 
 

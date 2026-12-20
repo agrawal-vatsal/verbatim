@@ -161,7 +161,7 @@ def test_grade_reports_leaks_and_low_keyword_recall_without_failing() -> None:
 
 def _patch_chat(monkeypatch: pytest.MonkeyPatch, responses: list[str]) -> RecordingChatModel:
     model = RecordingChatModel(responses=responses)
-    monkeypatch.setattr("verbatim.processor.ChatOpenAI", lambda **_: model)
+    monkeypatch.setattr("verbatim.llm.ChatOllama", lambda **_: model)
     return model
 
 
@@ -223,12 +223,6 @@ def test_main_fails_below_threshold(monkeypatch: pytest.MonkeyPatch, reports_to:
     wrong = json.dumps({"company": "Infosys", "fy": "FY99", "quarter": "Q4", "search_query": "x"})
     _patch_chat(monkeypatch, [wrong])
     assert extraction.main() == 1
-
-
-def test_main_requires_openai_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY")
-    with pytest.raises(SystemExit, match="OPENAI_API_KEY"):
-        extraction.main()
 
 
 def test_runs_as_module(monkeypatch: pytest.MonkeyPatch, reports_to: Path) -> None:

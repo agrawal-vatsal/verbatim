@@ -18,6 +18,7 @@ def display_stats() -> None:
     print(f"   {'🧠 Processing':<15} | {lat['avg']['p']:>10.0f}ms | {lat['p95']['p']:>10.0f}ms")
     print(f"   {'🔍 Retrieval':<15} | {lat['avg']['r']:>10.0f}ms | {lat['p95']['r']:>10.0f}ms")
     print(f"   {'🔀 Reranking':<15} | {lat['avg']['rr']:>10.0f}ms | {lat['p95']['rr']:>10.0f}ms")
+    print(f"   {'🚦 Answerable':<15} | {lat['avg']['a']:>10.0f}ms | {lat['p95']['a']:>10.0f}ms")
     print(f"   {'✍️ Synthesis':<15} | {lat['avg']['s']:>10.0f}ms | {lat['p95']['s']:>10.0f}ms")
     print(f"   {'-' * 45}")
     print(f"   {'🚀 TOTAL E2E':<15} | {lat['avg']['t']:>10.0f}ms | {lat['p95']['t']:>10.0f}ms")
@@ -46,6 +47,13 @@ def display_stats() -> None:
     print("\n🔁 RERANKER DISPLACEMENT (0=no change, 1=full reorder)")
     print(f"   • Median (P50):  {disp['p50']:.4f} {disp_p50_status}")
     print(f"   • Tail   (P95):  {disp['p95']:.4f}")
+
+    # Answerability gate
+    ans = s['answerability']
+    print("\n🚦 ANSWERABILITY GATE (P(chunks answer the question))")
+    print(f"   • Median (P50):  {ans['p50']:.4f}")
+    print(f"   • Low    (P10):  {ans['p10']:.4f}")
+    print(f"   • Gate unavailable: {ans['unavailable']} queries")
 
     # Storage
     print("\n🏢 CONTENT COVERAGE")

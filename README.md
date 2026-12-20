@@ -23,7 +23,7 @@ User Question
       │
       ▼
 ┌─────────────────┐
-│  1. Extraction  │  GPT-4o-mini parses the question into structured filters
+│  1. Extraction  │  gemma4:12b parses the question into structured filters
 │                 │  (company, FY, quarter) and a retrieval-optimised query
 └────────┬────────┘
          │
@@ -35,16 +35,18 @@ User Question
          │  20 candidate chunks
          ▼
 ┌─────────────────┐
-│  3. Reranking   │  Gemini 2.5 Flash (RankGPT pattern) selects the
+│  3. Reranking   │  gemma4:12b (RankGPT pattern) selects the
 │                 │  top-5 most relevant chunks from the 20 candidates
 └────────┬────────┘
          │  5 precise chunks
          ▼
 ┌─────────────────┐
-│  4. Synthesis   │  GPT-4o-mini generates a cited answer using only the
+│  4. Synthesis   │  gemma4:12b generates a cited answer using only the
 │                 │  retrieved chunks — no hallucination, strict citations
 └─────────────────┘
 ```
+
+Every model runs locally in [Ollama](https://ollama.com); the code never calls an internet API.
 
 Every query is logged to the database with split-stage latencies, retrieval signal breakdown (vector-only / keyword-only / overlap), and a **reranker displacement score** that measures how much the LLM reranker promoted lower-ranked chunks.
 
@@ -72,45 +74,78 @@ graph TD
 |---|---|
 | Pipeline orchestration | LangGraph `StateGraph` |
 | Database | PostgreSQL 16 + pgvector |
-| Embeddings | OpenAI `text-embedding-3-small` (1536-dim) |
-| Query extraction | OpenAI GPT-4o-mini via LangChain |
-| Reranking | Google Gemini 2.5 Flash Lite |
-| Synthesis | OpenAI GPT-4o |
+| Model runtime | Ollama on localhost (`verbatim/llm.py`) |
+| Embeddings | `qwen3-embedding:0.6b` (1024-dim) |
+| Query extraction | `gemma4:12b` via LangChain `ChatOllama` (JSON mode) |
+| Reranking | `gemma4:12b` (output constrained to a JSON index list) |
+| Synthesis | `gemma4:12b` |
+| Eval judges | `autotrust-jev:9b` (faithfulness probability) and an LLM judge, `qwen3:8b` by default (`OLLAMA_JUDGE_MODEL`, must be a different family from the chat model) |
 | PDF parsing | pdfplumber + LangChain RecursiveCharacterTextSplitter |
 | Package manager | uv |
 | Type checking | mypy (strict) |
 
 ## Prerequisites
 
-- Python 3.13+
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
-- [Docker](https://docs.docker.com/get-docker/) (for PostgreSQL)
-- OpenAI API key
-- Google Gemini API key
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) (it installs Python 3.13 for you)
+- [Docker](https://docs.docker.com/get-docker/), running (for PostgreSQL)
+- On macOS, [Homebrew](https://brew.sh), so setup can install Ollama. On Linux, install [Ollama](https://ollama.com/download) yourself.
+- About 30 GB free disk (the models take about 25 GB)
+
+Ollama runs natively, not in Docker: Docker on a Mac can't use the Apple GPU, and the models would be CPU-only.
 
 ## Setup
+
+### Quick start
+
+```bash
+git clone https://github.com/agrawal-vatsal/verbatim.git
+cd verbatim
+make setup
+make chat
+```
+
+`make setup` does everything the steps below describe: installs Python dependencies, creates `.env`, starts Postgres, applies migrations, installs and starts Ollama, pulls every model the code uses, downloads the transcripts and ingests them. It's safe to re-run; each step skips what's already done. The first run downloads about 25 GB of models.
+
+The steps below are the same thing done by hand.
 
 ### 1. Clone and install dependencies
 
 ```bash
 git clone https://github.com/agrawal-vatsal/verbatim.git
 cd verbatim
-uv sync
+make install      # uv sync --locked, and .env from .env.example
 ```
 
 ### 2. Configure environment variables
 
-```bash
-cp .env.example .env
-```
-
-Edit `.env` and fill in your credentials:
+No API keys are needed. The defaults in `.env.example` work as they are:
 
 ```env
 DATABASE_URL=postgresql://user:user@localhost:5433/verbatim
-OPENAI_API_KEY=sk-proj-...
-GEMINI_API_KEY=AIza...
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=gemma4:12b
+OLLAMA_NUM_CTX=8192
+OLLAMA_JUDGE_MODEL=qwen3:8b
 ```
+
+`OLLAMA_BASE_URL` must point at this machine, and Ollama's `-cloud` models are refused. `OLLAMA_JUDGE_MODEL` must be a different model family from `OLLAMA_MODEL`. The embedding model is fixed in `verbatim/llm.py` because changing it needs a migration and a re-ingest.
+
+### 2b. Install Ollama and pull the models
+
+```bash
+make models
+```
+
+This installs Ollama with Homebrew if it's missing (or upgrades it below 0.40.15), starts it, and pulls whatever is missing of:
+
+| Model | Used for |
+|---|---|
+| `gemma4:12b` | extraction, reranking, synthesis |
+| `qwen3-embedding:0.6b` | embeddings |
+| `autotrust-jev:9b` | the answerability gate and the `--judge` eval score |
+| `qwen3:8b` | the LLM judge in `make eval-judge` |
+
+The list comes from `verbatim/llm.py`, so it always matches what the code uses.
 
 ### 3. Start PostgreSQL
 
@@ -222,9 +257,9 @@ uv run python -m scripts.stats
 
 **Reading the dashboard:**
 
-- **Reranking row**: shows what the Gemini reranker call costs in latency; if P95 is high relative to synthesis it may not be worth the trade-off.
+- **Reranking row**: shows what the local reranker call costs in latency; if P95 is high relative to synthesis it may not be worth the trade-off.
 - **Retrieval signal**: shows whether hybrid search is balanced. High vector-only % means keyword search isn't contributing much. High overlap % means both engines agree, which is a strong relevance signal.
-- **Reranker displacement**: measures how much the LLM reranker actually reorders chunks. P50 near 0 means it rubber-stamps the RRF ranking (wasted API call); P50 above ~0.15 means it's genuinely promoting different chunks.
+- **Reranker displacement**: measures how much the LLM reranker actually reorders chunks. P50 near 0 means it rubber-stamps the RRF ranking (wasted model call); P50 above ~0.15 means it's genuinely promoting different chunks.
 
 ## Project structure
 
@@ -233,9 +268,10 @@ verbatim/
 ├── verbatim/               # Core library
 │   ├── db.py               # Database layer (PostgreSQL + pgvector)
 │   ├── graph.py            # Query pipeline as a LangGraph StateGraph
-│   ├── processor.py        # Query extraction (GPT-4o-mini via LangChain)
-│   ├── reranker.py         # LLM reranker (Gemini RankGPT) + displacement metric
-│   └── synthesizer.py      # Answer synthesis (GPT-4o)
+│   ├── llm.py              # Builds every model (Ollama, localhost only)
+│   ├── processor.py        # Query extraction (gemma4 via LangChain)
+│   ├── reranker.py         # LLM reranker (RankGPT pattern) + displacement metric
+│   └── synthesizer.py      # Answer synthesis (gemma4)
 │
 ├── scripts/
 │   ├── chat.py             # Main CLI — ChatManager orchestrator

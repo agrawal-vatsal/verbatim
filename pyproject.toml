@@ -5,13 +5,12 @@ description = "A project for understanding and discussing the financial reports"
 requires-python = ">=3.13"
 dependencies = [
     "asyncio>=4.0.0",
-    "google-genai>=1.0.0",
     "httpx>=0.28.1",
     "langchain>=1.2.17",
-    "langchain-openai>=1.2.1",
+    "langchain-ollama>=1.2.0",
     "langchain-text-splitters>=1.1.2",
     "langgraph>=1.1.10",
-    "openai>=2.36.0",
+    "ollama>=0.6.5",
     "pdfplumber>=0.11.9",
     "pgvector>=0.4.2",
     "psycopg[binary]>=3.3.4",
@@ -50,10 +49,6 @@ module = "pgvector.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "google.genai"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
 module = "tests.*"
 disallow_untyped_defs = false
 
@@ -69,7 +64,17 @@ line-length = 120
 
 [tool.ruff.lint]
 # pyflakes + core pycodestyle errors, import sorting, bugbear
-select = ["E4", "E7", "E9", "F", "I", "B"]
+select = ["E4", "E7", "E9", "F", "I", "B", "TID251"]
+
+# Verbatim talks only to models in Ollama on this machine (verbatim/llm.py); cloud model SDKs are banned.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"openai".msg = "Verbatim runs fully local: build models with verbatim.llm, not the OpenAI SDK."
+"langchain_openai".msg = "Verbatim runs fully local: build models with verbatim.llm (ChatOllama)."
+"google.genai".msg = "Verbatim runs fully local: build models with verbatim.llm, not the Gemini SDK."
+"google.generativeai".msg = "Verbatim runs fully local: build models with verbatim.llm, not the Gemini SDK."
+"anthropic".msg = "Verbatim runs fully local: build models with verbatim.llm, not a cloud SDK."
+"langchain_google_genai".msg = "Verbatim runs fully local: build models with verbatim.llm (ChatOllama)."
+"langchain_anthropic".msg = "Verbatim runs fully local: build models with verbatim.llm (ChatOllama)."
 
 [tool.coverage.run]
 source = ["verbatim", "scripts", "evals"]

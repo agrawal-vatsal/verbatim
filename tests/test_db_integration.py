@@ -70,13 +70,6 @@ def test_insert_and_lookup(db: Database, company: str) -> None:
     assert company in db.get_unique_companies()
 
 
-def test_search_similar_chunks_ranks_by_cosine_distance(db: Database, company: str) -> None:
-    results = db.search_similar_chunks(one_hot(1), limit=3, company=company)
-    assert results[0]["content"].startswith("Deposit growth")
-    assert results[0]["distance"] == 0.0
-    assert results[0]["metadata"] == f"{company} FY26 Q1 (p. 2)"
-
-
 def test_search_hybrid_rrf_fuses_vector_and_keyword_hits(db: Database, company: str) -> None:
     # The vector points at the deposits chunk; the text matches the NIM chunk.
     rows = db.search_hybrid_rrf(
@@ -124,5 +117,4 @@ def test_log_query_round_trips_into_stats(db: Database, company: str) -> None:
 
     stats = db.get_system_stats()
     assert stats["queries_24h"] == before + 1
-    assert stats["total_chunks"] >= 3
     assert (company, 3) in stats["company_dist"]

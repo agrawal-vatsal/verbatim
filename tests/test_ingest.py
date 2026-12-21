@@ -58,7 +58,6 @@ def _fake_pdfplumber(monkeypatch: pytest.MonkeyPatch, pages: list[FakePage]) -> 
 class FakeIngestDB:
     existing: set[tuple[str, str, str]] = field(default_factory=set)
     inserted: list[tuple[list[dict[str, Any]], list[list[float]]]] = field(default_factory=list)
-    embedded: list[list[str]] = field(default_factory=list)
 
     def has_transcript_data(self, company: str, fy: str, quarter: str) -> bool:
         return (company, fy, quarter) in self.existing
@@ -146,37 +145,3 @@ def test_ingest_all_main_reads_default_dir(
     monkeypatch.setattr("verbatim.db.Database", FakeIngestDB)
     run_main("scripts.ingest_all")
     assert "No PDF files found in data/raw/transcripts" in capsys.readouterr().out
-
-
-# --- ingest_data __main__ smoke run --------------------------------------------------------
-
-@pytest.fixture
-def ingest_main_fakes(monkeypatch: pytest.MonkeyPatch) -> FakeIngestDB:
-    db = FakeIngestDB()
-
-    def fake_embed_documents(texts: list[str]) -> list[list[float]]:
-        db.embedded.append(texts)
-        return [[float(i), 0.5] for i in range(len(texts))]
-
-    monkeypatch.setattr("verbatim.llm.embed_documents", fake_embed_documents)
-    monkeypatch.setattr("verbatim.db.Database", lambda: db)
-    _fake_pdfplumber(monkeypatch, [FakePage(i, f"page {i} text") for i in range(1, 6)])
-    return db
-
-
-def test_ingest_data_main_stores_only_three_chunks(ingest_main_fakes: FakeIngestDB, in_tmp_dir: Path) -> None:
-    pdf = in_tmp_dir / "data" / "raw" / "transcripts" / "HDFC_Bank_FY25_Q3.pdf"
-    pdf.parent.mkdir(parents=True)
-    pdf.touch()
-
-    run_main("scripts.ingest_data")
-
-    (chunks, embeddings), = ingest_main_fakes.inserted
-    assert [c["content"] for c in chunks] == ["page 1 text", "page 2 text", "page 3 text"]
-    assert len(embeddings) == 3
-    assert ingest_main_fakes.embedded == [["page 1 text", "page 2 text", "page 3 text"]]
-
-
-def test_ingest_data_main_without_sample_file_does_nothing(ingest_main_fakes: FakeIngestDB, in_tmp_dir: Path) -> None:
-    run_main("scripts.ingest_data")
-    assert ingest_main_fakes.inserted == []

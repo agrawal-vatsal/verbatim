@@ -31,8 +31,20 @@ with warnings.catch_warnings():
 StopStage = Literal["extract", "retrieve"]
 
 
-class PipelineState(TypedDict, total=False):
+class Turn(TypedDict):
+    """One finished exchange in a conversation, kept so later questions can build on it."""
+
     question: str
+    extracted: dict[str, Any] | None  # None when extraction stopped the run
+    answer: str                       # what the user was shown: an answer, a refusal or why the run stopped
+    sources: list[dict[str, Any]]     # the chunks the answer used; empty when there was no answer
+
+
+class PipelineState(TypedDict, total=False):
+    question: str  # what the user typed
+    # Earlier turns of the conversation, oldest first; empty for the first question.
+    history: list[Turn]
+    # Its "question" is the user's message as a complete question, resolved against the history.
     extracted: dict[str, Any] | None
     candidates: list[dict[str, Any]]
     rerank: RerankerResult
@@ -45,7 +57,7 @@ class PipelineState(TypedDict, total=False):
     stopped_at: StopStage
 
 
-ExtractFn = Callable[[str], dict[str, Any] | None]
+ExtractFn = Callable[[str, list[Turn]], dict[str, Any] | None]
 RetrieveFn = Callable[[dict[str, Any]], list[dict[str, Any]]]
 RerankFn = Callable[[str, list[dict[str, Any]]], RerankerResult]
 AnswerableFn = Callable[[str, list[dict[str, Any]]], float | None]
@@ -70,7 +82,7 @@ def build_pipeline_graph(
     answerable_threshold: float,
 ) -> PipelineGraph:
     def extract_node(state: PipelineState) -> PipelineState:
-        extracted = extract(state["question"])
+        extracted = extract(state["question"], state["history"])
         if extracted is None:
             return {"extracted": None, "stopped_at": "extract"}
         return {"extracted": extracted}
@@ -85,10 +97,11 @@ def build_pipeline_graph(
         return {"rerank": rerank(_extracted(state)["search_query"], state["candidates"])}
 
     def check_answerable_node(state: PipelineState) -> PipelineState:
-        return {"answerable_probability": check_answerable(state["question"], state["rerank"]["chunks"])}
+        question = _extracted(state)["question"]
+        return {"answerable_probability": check_answerable(question, state["rerank"]["chunks"])}
 
     def synthesize_node(state: PipelineState) -> PipelineState:
-        result = synthesize(state["question"], state["rerank"]["chunks"])
+        result = synthesize(_extracted(state)["question"], state["rerank"]["chunks"])
         return {"answer": result["text"], "sources": result["sources"]}
 
     def refuse_node(state: PipelineState) -> PipelineState:
@@ -129,10 +142,10 @@ def build_pipeline_graph(
     return graph.compile()
 
 
-def run_graph(graph: PipelineGraph, question: str) -> PipelineState:
-    """Run the pipeline for one question. Every call starts from a fresh state."""
+def run_graph(graph: PipelineGraph, question: str, history: list[Turn]) -> PipelineState:
+    """Run the pipeline for one question. Each call starts from a fresh state; only `history` carries over."""
     # invoke() is typed as returning dict[str, Any]; the graph's output schema is PipelineState.
-    return cast(PipelineState, graph.invoke({"question": question}))
+    return cast(PipelineState, graph.invoke({"question": question, "history": history}))
 
 
 def _extracted(state: PipelineState) -> dict[str, Any]:

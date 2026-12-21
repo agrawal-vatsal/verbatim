@@ -2,22 +2,12 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import pdfplumber
-from dotenv import load_dotenv
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from verbatim.db import Database
-from verbatim.llm import embed_documents
-
-load_dotenv()
 
 def parse_metadata(file_path: Path) -> dict[str, str]:
-    """
-    Extracts company, fy, and quarter from filename: Company_FYXX_QX.pdf
-    """
-    # Example: HDFC_Bank_FY25_Q3.pdf -> ['HDFC_Bank', 'FY25', 'Q3']
+    """Company_FYXX_QX.pdf -> company, fy, quarter. The company part may contain underscores."""
     parts = file_path.stem.split('_')
-
-    # Handling the case where company name might have underscores
     quarter = parts[-1]
     fy = parts[-2]
     company = "_".join(parts[:-2])
@@ -30,18 +20,11 @@ def parse_metadata(file_path: Path) -> dict[str, str]:
 
 
 def get_chunks_from_pdf(file_path: Path, metadata: dict[str, str]) -> List[Dict[str, Any]]:
-    """
-    Extracts text from PDF and uses LangChain to create
-    semantic chunks while preserving page numbers.
-    """
     chunks = []
 
-    # RecursiveCharacterTextSplitter tries to split at natural boundaries
-    # (newlines, then periods, then spaces) to keep thoughts together.
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=800,
         chunk_overlap=100,
-        length_function=len,
     )
 
     with pdfplumber.open(file_path) as pdf:
@@ -50,7 +33,7 @@ def get_chunks_from_pdf(file_path: Path, metadata: dict[str, str]) -> List[Dict[
             if not text:
                 continue
 
-            # Split the text of the CURRENT page only
+            # Split page by page so every chunk has exactly one page number.
             page_texts = text_splitter.split_text(text)
 
             for t in page_texts:
@@ -65,29 +48,3 @@ def get_chunks_from_pdf(file_path: Path, metadata: dict[str, str]) -> List[Dict[
                 )
 
     return chunks
-
-# Keep your __main__ test block to verify the new logic
-if __name__ == "__main__":
-    db = Database()
-    # Using your existing sample file
-    pdf_path = Path("data/raw/transcripts/HDFC_Bank_FY25_Q3.pdf")
-
-    if pdf_path.exists():
-        print(f"🚀 Smoke testing ingestion for {pdf_path.name}...")
-
-        meta = parse_metadata(pdf_path)
-        all_chunks = get_chunks_from_pdf(pdf_path, meta)
-
-        # --- THE SMOKE TEST SLICE ---
-        # Only take the first 3 chunks to keep the smoke test quick
-        test_chunks = all_chunks[:3]
-        print(f"📦 Selected {len(test_chunks)} chunks for testing.")
-
-        # 4. Generate Embeddings (only for these 3)
-        texts = [c["content"] for c in test_chunks]
-        print("🧠 Embedding locally via Ollama...")
-        embeddings = embed_documents(texts)
-
-        # 5. Save to DB
-        count = db.insert_transcript_chunks(test_chunks, embeddings)
-        print(f"🏁 Successfully stored {count} test chunks in the database.")

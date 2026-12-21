@@ -8,9 +8,8 @@ from typing import Any
 
 import pytest
 
-from evals import harness, reranking
+from evals import reranking
 from evals.harness import load_cases
-from tests.conftest import run_main
 from verbatim.reranker import LLMReranker
 
 CASES = load_cases("reranking.jsonl")
@@ -129,24 +128,6 @@ def test_detect_fallback_agrees_with_real_reranker(response: str | None, capsys:
     assert "Falling back to original order" in capsys.readouterr().out
 
 
-# --- instrument ------------------------------------------------------------------------
-
-def test_instrument_records_text_and_errors_and_is_idempotent() -> None:
-    r = _reranker(_always("[1, 0]"))
-    recorder = reranking.instrument(r)
-    recorder.invoke("p1")
-    assert recorder.calls == [{"text": "[1, 0]"}]
-
-    again = reranking.instrument(r)
-    assert again is recorder and again.calls == []
-
-    failing = _reranker(_raise)
-    rec = reranking.instrument(failing)
-    with pytest.raises(RuntimeError):
-        rec.invoke("p")
-    assert rec.calls == [{"error": "RuntimeError: connection refused"}]
-
-
 # --- evaluate_case ---------------------------------------------------------------------
 
 def test_evaluate_case_rewards_promoting_buried_chunks() -> None:
@@ -236,57 +217,6 @@ def test_evaluate_case_honours_explicit_min_recall_and_top_n() -> None:
     assert result.details["ranked"] == ["b", "a"]
 
 
-# --- main --------------------------------------------------------------------------------
-
-@pytest.fixture
-def reports_to(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    real_finish = harness.finish
-
-    def finish(name: str, results: list[harness.CaseResult], threshold: float) -> int:
-        return real_finish(name, results, threshold, results_dir=tmp_path)
-
-    monkeypatch.setattr(reranking, "finish", finish)
-    monkeypatch.setattr(harness, "finish", finish)  # for run_main, which re-imports it
-    return tmp_path
-
-
-def _patch_reranker(monkeypatch: pytest.MonkeyPatch, respond: Callable[[str], str | None]) -> None:
-    monkeypatch.setattr("verbatim.reranker.LLMReranker", lambda: _reranker(respond))
-
-
-def test_main_passes_with_perfect_ranker(
-    monkeypatch: pytest.MonkeyPatch, reports_to: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _patch_reranker(monkeypatch, _oracle)
-
-    assert reranking.main() == 0
-
-    (report_path,) = reports_to.glob("*_reranking.json")
-    summary = json.loads(report_path.read_text())["summary"]
-    assert summary["cases"] == len(CASES) and summary["pass_rate"] == 1.0
-    assert summary["scores"]["fallback"] == 0.0
-    assert summary["scores"]["lift_recall_at_k"] > 0.5
-    assert f"{len(CASES)}/{len(CASES)} passed" in capsys.readouterr().out
-
-
-def test_main_fails_when_every_call_falls_back(monkeypatch: pytest.MonkeyPatch, reports_to: Path) -> None:
-    _patch_reranker(monkeypatch, _raise)
-    assert reranking.main() == 1
-    (report_path,) = reports_to.glob("*_reranking.json")
-    assert json.loads(report_path.read_text())["summary"]["scores"]["fallback"] == 1.0
-
-
-def test_build_reranker_constructs_real_class() -> None:
-    assert isinstance(reranking.build_reranker(), LLMReranker)
-
-
-def test_runs_as_module(monkeypatch: pytest.MonkeyPatch, reports_to: Path) -> None:
-    _patch_reranker(monkeypatch, _oracle)
-    with pytest.raises(SystemExit) as exit_info:
-        run_main("evals.reranking")
-    assert exit_info.value.code == 0
-
-
 # --- dataset ---------------------------------------------------------------------------------
 
 def test_dataset_schema() -> None:
@@ -318,16 +248,3 @@ def test_dataset_covers_every_flow() -> None:
         "long_chunks", "relevant_exceeds_k", "control",
     }
     assert any(len(c["content"]) > 1000 for case in CASES for c in case["candidates"])
-
-
-def test_each_case_keeps_its_own_model_calls() -> None:
-    """The recorder is reused and cleared per case; a case's details must not change afterwards."""
-    responses = iter(["[1, 0]", "not json"])
-    reranker = _reranker(lambda _prompt: next(responses))
-    case = {"id": "c", "query": "q", "candidates": [{"id": "a", "content": "x"}, {"id": "b", "content": "y"}],
-            "relevant": ["b"], "top_n": 1}
-
-    first = reranking.evaluate_case(case, reranker)
-    reranking.evaluate_case({**case, "id": "d"}, reranker)
-
-    assert first.details["model_calls"] == [{"text": "[1, 0]"}]

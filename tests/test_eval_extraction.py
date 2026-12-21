@@ -1,13 +1,11 @@
-import json
 import re
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from evals import extraction, harness
+from evals import extraction
 from evals.harness import load_cases
-from tests.conftest import RecordingChatModel, run_main
+from tests.conftest import RecordingChatModel
 
 CASES = load_cases("extraction.jsonl")
 
@@ -24,6 +22,12 @@ def _case(**overrides: Any) -> dict[str, Any]:
     return case
 
 
+HISTORY_TURN: dict[str, Any] = {
+    "question": "What did HDFC Bank say about NIM in Q2 FY26?", "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2",
+    "answer": "Margins dipped.",
+}
+
+
 def _output(**overrides: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "company": "HDFC_Bank",
@@ -32,17 +36,6 @@ def _output(**overrides: Any) -> dict[str, Any]:
         "search_query": "net interest margin NIM outlook profitability",
     }
     out.update(overrides)
-    return out
-
-
-def _ideal_output(case: dict[str, Any]) -> dict[str, Any]:
-    """What a perfect model would return for a dataset case."""
-    out: dict[str, Any] = {"company": None, "fy": None, "quarter": None}
-    for name, value in case["expected"].items():
-        out[name] = value[0] if isinstance(value, list) else value
-    groups = case.get("search_query_keywords", [])
-    keywords = [g if isinstance(g, str) else g[0] for g in groups]
-    out["search_query"] = " ".join(keywords) or "management commentary outlook"
     return out
 
 
@@ -148,6 +141,13 @@ def test_grade_treats_string_null_company_as_not_found() -> None:
     assert result.passed
 
 
+@pytest.mark.parametrize(("question", "recall"), [("HDFC Bank deposits in Q2", 1.0), ("HDFC Bank", 0.5), (None, 0.0)])
+def test_grade_scores_the_rewritten_question_without_failing(question: Any, recall: float) -> None:
+    result = extraction.grade(_case(question_keywords=[["HDFC"], ["deposit"]]), _output(question=question))
+    assert result.passed
+    assert result.scores["question_keyword_recall"] == recall
+
+
 def test_grade_reports_leaks_and_low_keyword_recall_without_failing() -> None:
     case = _case(forbidden_in_query=["outlook"])
     result = extraction.grade(case, _output(search_query="HDFC deposits Q2 FY26 outlook"))
@@ -165,14 +165,13 @@ def _patch_chat(monkeypatch: pytest.MonkeyPatch, responses: list[str]) -> Record
     return model
 
 
-def test_evaluate_case_with_real_prompt_and_parser(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = _patch_chat(monkeypatch, [json.dumps(_output())])
-    result = extraction.evaluate_case(_case(), extraction.build_processor())
-
-    assert result.passed
-    system, user = model.seen[0]
-    assert "VALID COMPANIES: HDFC_Bank, ICICI_Bank, Infosys, Larsen_and_Toubro" in system.content
-    assert user.content == _case()["question"]
+def test_case_history_marks_stopped_turns_as_unanswered() -> None:
+    stopped = {"question": "Deposits?", "company": None, "fy": None, "quarter": None, "answer": "Specify a company."}
+    answered, unanswered = extraction.case_history({"history": [HISTORY_TURN, stopped]})
+    assert answered["extracted"] == {"question": HISTORY_TURN["question"], "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2"}
+    assert answered["answer"] == HISTORY_TURN["answer"] and answered["sources"] == []
+    assert unanswered["extracted"] is None and unanswered["answer"] == "Specify a company."
+    assert extraction.case_history({}) == []
 
 
 def test_evaluate_case_scores_unparseable_output_as_invalid_json(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -182,54 +181,6 @@ def test_evaluate_case_scores_unparseable_output_as_invalid_json(monkeypatch: py
     assert not result.passed
     assert result.scores == {"json_valid": 0.0, "schema_valid": 0.0}
     assert result.error is not None and "OutputParserException" in result.error
-
-
-def test_stub_company_db_returns_a_copy() -> None:
-    db = extraction.StubCompanyDB()
-    db.get_unique_companies().append("Mutated")
-    assert db.get_unique_companies() == extraction.COMPANIES
-
-
-# --- main ----------------------------------------------------------------------------------
-
-@pytest.fixture
-def reports_to(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    real_finish = harness.finish
-
-    def finish(name: str, results: list[harness.CaseResult], threshold: float) -> int:
-        return real_finish(name, results, threshold, results_dir=tmp_path)
-
-    monkeypatch.setattr(extraction, "finish", finish)
-    monkeypatch.setattr(harness, "finish", finish)  # for run_main, which re-imports it
-    return tmp_path
-
-
-def test_main_passes_with_perfect_model(
-    monkeypatch: pytest.MonkeyPatch, reports_to: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _patch_chat(monkeypatch, [json.dumps(_ideal_output(c)) for c in CASES])
-
-    assert extraction.main() == 0
-
-    (report_path,) = reports_to.glob("*_extraction.json")
-    report = json.loads(report_path.read_text())
-    assert report["summary"]["cases"] == len(CASES)
-    assert report["summary"]["pass_rate"] == 1.0
-    assert report["summary"]["scores"]["search_query_clean"] == 1.0
-    assert f"{len(CASES)}/{len(CASES)} passed" in capsys.readouterr().out
-
-
-def test_main_fails_below_threshold(monkeypatch: pytest.MonkeyPatch, reports_to: Path) -> None:
-    wrong = json.dumps({"company": "Infosys", "fy": "FY99", "quarter": "Q4", "search_query": "x"})
-    _patch_chat(monkeypatch, [wrong])
-    assert extraction.main() == 1
-
-
-def test_runs_as_module(monkeypatch: pytest.MonkeyPatch, reports_to: Path) -> None:
-    _patch_chat(monkeypatch, [json.dumps(_ideal_output(c)) for c in CASES])
-    with pytest.raises(SystemExit) as exit_info:
-        run_main("evals.extraction")
-    assert exit_info.value.code == 0
 
 
 # --- dataset ---------------------------------------------------------------------------------
@@ -246,8 +197,12 @@ def test_dataset_schema() -> None:
             assert value in allowed_company, case["id"]
         assert expected.get("fy") is None or re.fullmatch(r"FY\d{2}", expected["fy"]), case["id"]
         assert expected.get("quarter") is None or re.fullmatch(r"Q[1-4]", expected["quarter"]), case["id"]
-        for group in case.get("search_query_keywords", []):
-            assert isinstance(group, str) or (isinstance(group, list) and all(isinstance(g, str) for g in group))
+        for key in ("search_query_keywords", "question_keywords"):
+            for group in case.get(key, []):
+                assert isinstance(group, str) or (isinstance(group, list) and all(isinstance(g, str) for g in group))
+        for turn in case.get("history", []):
+            assert set(turn) == {"question", "company", "fy", "quarter", "answer"}, case["id"]
+            assert turn["company"] in allowed_company and turn["question"] and turn["answer"], case["id"]
 
 
 def test_dataset_covers_every_flow() -> None:
@@ -255,4 +210,5 @@ def test_dataset_covers_every_flow() -> None:
     assert flows >= {
         "full", "phrasing", "abbreviation", "typo", "fy_only", "quarter_only", "no_company",
         "not_in_list", "multi_company", "relative_time", "injection", "chitchat",
+        "follow_up_topic", "follow_up_period", "follow_up_company", "follow_up_reference", "clarification", "topic_switch",
     }

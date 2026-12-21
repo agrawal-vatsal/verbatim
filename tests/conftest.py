@@ -11,7 +11,6 @@ import psycopg
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from ollama import SystemOneResponse
-from pydantic import Field
 
 if TYPE_CHECKING:
     from verbatim.synthesizer import SynthesizedAnswer
@@ -22,7 +21,7 @@ dotenv.load_dotenv = lambda *args, **kwargs: False
 
 os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:1/test")
 # Tests assert verbatim.llm's defaults, so a developer's OLLAMA_* shell settings must not leak in.
-for _name in ("OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_NUM_CTX", "OLLAMA_JUDGE_MODEL"):
+for _name in ("OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_NUM_CTX"):
     os.environ.pop(_name, None)
 
 
@@ -115,8 +114,8 @@ def fake_db(monkeypatch: pytest.MonkeyPatch) -> FakeDB:
 class RecordingChatModel(FakeListChatModel):
     """FakeListChatModel that also records the messages it was sent and the call options (e.g. a bound `format`)."""
 
-    seen: list[Any] = Field(default_factory=list)
-    call_kwargs: list[dict[str, Any]] = Field(default_factory=list)
+    seen: list[Any] = []
+    call_kwargs: list[dict[str, Any]] = []
 
     def _call(self, *args: Any, **kwargs: Any) -> str:
         self.seen.append(args[0])
@@ -161,12 +160,7 @@ def decision_model(monkeypatch: pytest.MonkeyPatch) -> FakeDecisionModel:
 # --- Running scripts as __main__ ---------------------------------------------------
 
 def run_main(module: str) -> dict[str, Any]:
-    """Execute a module's file as `python -m module` would, inside the test process.
-
-    Runs the file by path rather than with runpy.run_module: pytest's assertion-rewriting
-    import hook claims modules named test_*.py (scripts/test_parser.py, ...), and
-    run_module can't load code through it.
-    """
+    """Execute a module's file as `python -m module` would, inside the test process."""
     spec = importlib.util.find_spec(module)
     assert spec is not None and spec.origin is not None, f"cannot find {module}"
     with warnings.catch_warnings():

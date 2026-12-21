@@ -1,5 +1,6 @@
 """scripts.setup_ollama with every external command and the Ollama client faked: nothing is installed or pulled."""
 
+import socket
 import subprocess
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ import pytest
 from scripts import setup_ollama
 from tests.conftest import run_main
 
-ALL_MODELS = ["gemma4:12b", "qwen3-embedding:0.6b", "autotrust-jev:9b", "qwen3:8b"]
+ALL_MODELS = ["gemma4:12b", "qwen3-embedding:0.6b", "autotrust-jev:9b"]
 
 
 @dataclass
@@ -19,12 +20,17 @@ class FakeOllama:
 
     installed: list[str] = field(default_factory=list)
     down_checks: int = 0
+    pulled: list[str] = field(default_factory=list)
 
     def list(self) -> SimpleNamespace:
         if self.down_checks:
             self.down_checks -= 1
             raise ConnectionError("connection refused")
         return SimpleNamespace(models=[SimpleNamespace(model=m) for m in self.installed])
+
+    def pull(self, name: str) -> None:
+        self.pulled.append(name)
+        self.installed.append(name)
 
 
 @dataclass
@@ -82,7 +88,7 @@ def test_parse_version(text: str, version: tuple[int, ...] | None) -> None:
 
 
 def test_ready_machine_only_checks_and_changes_nothing(machine: Machine, server: FakeOllama, capsys: pytest.CaptureFixture[str]) -> None:
-    server.installed = ["gemma4:12b", "qwen3-embedding:0.6b", "autotrust-jev:9b", "qwen3:8b"]
+    server.installed = list(ALL_MODELS)
     setup_ollama.main()
     assert [c for c in machine.commands if c[0] == "brew" and c[1] != "list"] == []
     assert not any(c[:2] == ["ollama", "pull"] for c in machine.commands)
@@ -93,7 +99,7 @@ def test_missing_models_are_pulled(machine: Machine, server: FakeOllama) -> None
     server.installed = ["gemma4:12b"]
     setup_ollama.main()
     pulled = [c[2] for c in machine.commands if c[:2] == ["ollama", "pull"]]
-    assert pulled == ["qwen3-embedding:0.6b", "autotrust-jev:9b", "qwen3:8b"]
+    assert pulled == ["qwen3-embedding:0.6b", "autotrust-jev:9b"]
 
 
 def test_latest_tag_counts_as_installed(server: FakeOllama, machine: Machine) -> None:
@@ -145,15 +151,82 @@ def test_gives_up_if_the_server_never_starts(machine: Machine, server: FakeOllam
     clock = iter([0.0, 31.0])
     monkeypatch.setattr("time.monotonic", lambda: next(clock))
     server.down_checks = 99
-    with pytest.raises(SystemExit, match="didn't start within 30s"):
+    with pytest.raises(SystemExit, match="didn't start within 30s.*OLLAMA_HOST=0.0.0.0"):
         setup_ollama.ensure_running(server)  # type: ignore[arg-type]
 
 
 def test_bad_model_settings_fail_before_installing_anything(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OLLAMA_JUDGE_MODEL", "gemma4:27b")
-    with pytest.raises(ValueError, match="same family"):
+    monkeypatch.setenv("OLLAMA_MODEL", "gpt-oss:120b-cloud")
+    with pytest.raises(ValueError, match="cloud model"):
         setup_ollama.main()
     assert machine.commands == []
+
+
+@pytest.fixture
+def remote(monkeypatch: pytest.MonkeyPatch) -> None:
+    # gpu-box "resolves" to a documentation address that no machine has, without a DNS lookup.
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://gpu-box:11434")
+    real = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a: real("192.0.2.10" if host == "gpu-box" else host, *a))
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:11434", "http://[::1]:11434", "http://0.0.0.0:11434"])
+def test_loopback_and_any_address_are_this_machine(url: str) -> None:
+    assert setup_ollama.is_this_machine(url)
+
+
+def test_another_machines_address_is_not_this_machine() -> None:
+    assert not setup_ollama.is_this_machine("http://192.0.2.10:11434")
+
+
+def test_a_name_that_does_not_resolve_is_not_this_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_dns(*_a: Any) -> None:
+        raise socket.gaierror("nodename nor servname provided")
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    assert not setup_ollama.is_this_machine("http://gpu-box:11434")
+
+
+def test_ollama_on_0000_is_installed_and_started_here(
+    machine: Machine, server: FakeOllama, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://0.0.0.0:11434")
+    server.installed, server.down_checks = list(ALL_MODELS), 1
+    setup_ollama.main()
+    assert ["brew", "services", "start", "ollama"] in machine.commands
+
+
+def test_an_ollama_url_without_scheme_stops_before_anything_runs(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_BASE_URL", "localhost:11434")
+    with pytest.raises(ValueError, match="must be a URL"):
+        setup_ollama.main()
+    assert machine.commands == []
+
+
+@pytest.mark.usefixtures("remote")
+def test_remote_ollama_gets_missing_models_and_nothing_is_installed_here(
+    machine: Machine, server: FakeOllama, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.installed = ["gemma4:12b"]
+    setup_ollama.main()
+    assert server.pulled == ["qwen3-embedding:0.6b", "autotrust-jev:9b"]
+    assert machine.commands == [] and machine.spawned == []
+    assert "The Ollama at http://gpu-box:11434 has every model" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("remote")
+def test_ready_remote_ollama_is_left_alone(machine: Machine, server: FakeOllama) -> None:
+    server.installed = list(ALL_MODELS)
+    setup_ollama.main()
+    assert server.pulled == [] and machine.commands == []
+
+
+@pytest.mark.usefixtures("remote")
+def test_unreachable_remote_ollama_stops_setup_with_what_to_do(machine: Machine, server: FakeOllama) -> None:
+    server.down_checks = 1
+    with pytest.raises(SystemExit, match=r"on the Ollama at http://gpu-box:11434 \(ConnectionError: connection refused\)\. "
+                                         r"Start Ollama on that machine.*gemma4:12b, qwen3-embedding:0\.6b, autotrust-jev:9b"):
+        setup_ollama.main()
+    assert machine.commands == [] and machine.spawned == []
 
 
 def test_runs_as_module(machine: Machine, server: FakeOllama, capsys: pytest.CaptureFixture[str]) -> None:

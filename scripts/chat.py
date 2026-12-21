@@ -1,12 +1,13 @@
 import functools
 import time
+from collections import deque
+from collections.abc import Sequence
 from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
 
 from dotenv import load_dotenv
 
-# Project Imports
 from verbatim.db import Database
-from verbatim.graph import PipelineState, build_pipeline_graph, run_graph
+from verbatim.graph import PipelineState, Turn, build_pipeline_graph, run_graph
 from verbatim.llm import embed_query
 from verbatim.processor import QueryProcessor
 from verbatim.reranker import LLMReranker, RerankerResult
@@ -15,7 +16,6 @@ from verbatim.synthesizer import SynthesizedAnswer, Synthesizer
 # Load DATABASE_URL and OLLAMA_* settings from .env
 load_dotenv()
 
-# Type variable for the decorator to preserve function signatures
 F = TypeVar('F', bound=Callable[..., Any])
 
 
@@ -26,10 +26,6 @@ def track_latency(func: F) -> F:
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         start_time = time.time()
         result = func(self, *args, **kwargs)
-
-        # Ensure latencies dict exists on the instance
-        if not hasattr(self, 'latencies'):
-            self.latencies = {}
 
         self.latencies[func.__name__] = int((time.time() - start_time) * 1000)
         return result
@@ -48,12 +44,16 @@ def format_sources(chunks: List[Dict[str, Any]]) -> str:
     )
 
 
+def format_scope(extracted: Dict[str, Any]) -> str:
+    """The filters a question ran with, e.g. "HDFC Bank FY26 Q2" or "Infosys, all periods"."""
+    company = str(extracted.get("company") or "Unknown").replace("_", " ")
+    period = " ".join(p for p in (extracted.get("fy"), extracted.get("quarter")) if p)
+    return f"{company} {period}" if period else f"{company}, all periods"
+
+
 class ChatManager:
-    # ---------------------------------------------------------
-    # Configuration: The Funnel Strategy
-    # ---------------------------------------------------------
-    CANDIDATE_POOL: int = 20  # Funnel Phase 1
-    FINAL_TOP_K: int = 5  # Funnel Phase 2
+    CANDIDATE_POOL: int = 20
+    FINAL_TOP_K: int = 5
 
     WEIGHT_VEC: float = 1
     WEIGHT_KW: float = 1
@@ -64,7 +64,8 @@ class ChatManager:
     # a wrong pass still reaches the synthesis prompt's own refusal rule.
     ANSWERABLE_THRESHOLD: float = 0.3
 
-    # ---------------------------------------------------------
+    # How many earlier turns a question can build on.
+    HISTORY_TURNS: int = 5
 
     def __init__(self) -> None:
         self.db: Database = Database()
@@ -73,6 +74,9 @@ class ChatManager:
         self.synthesizer: Synthesizer = Synthesizer()
         self.latencies: Dict[str, int] = {}
         self.search_stats: Dict[str, int] = {}
+        self.history: deque[Turn] = deque(maxlen=self.HISTORY_TURNS)
+        # Why the current run stopped early, shown to the user and kept in history; empty otherwise.
+        self.stop_reason: str = ""
         self.graph = build_pipeline_graph(
             extract=self._extract,
             retrieve=self._retrieve,
@@ -84,25 +88,28 @@ class ChatManager:
         )
 
     @track_latency
-    def _extract(self, user_input: str) -> Optional[Dict[str, Any]]:
-        """Phase 1: Metadata extraction and guardrails."""
-        extracted: Dict[str, Any] = self.processor.process_query(user_input)
+    def _extract(self, user_input: str, history: Sequence[Turn] = ()) -> Optional[Dict[str, Any]]:
+        """Metadata extraction and guardrails, reading the message in the light of earlier turns."""
+        extracted: Dict[str, Any] = self.processor.process_query(user_input, history)
 
         company: Optional[str] = extracted.get("company")
         if not company or company == "null":
             valid: str = ", ".join(self.db.get_unique_companies())
-            print(f"❌ Error: Specify a company. Options: {valid}")
+            self._stop(f"Specify a company. Options: {valid}")
             return None
 
         if extracted.get("quarter") and not extracted.get("fy"):
-            print("❌ Error: Please provide the Financial Year (FY) for that quarter.")
+            self._stop("Please provide the Financial Year (FY) for that quarter.")
             return None
 
         return extracted
 
+    def _stop(self, reason: str) -> None:
+        self.stop_reason = reason
+        print(f"❌ Error: {reason}")
+
     @track_latency
     def _retrieve(self, extracted: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Phase 2: Hybrid Retrieval (The 'Fast' Stage)."""
         search_query: str = cast(str, extracted["search_query"])
         query_vector: List[float] = embed_query(search_query)
 
@@ -136,12 +143,11 @@ class ChatManager:
 
     @track_latency
     def _rerank(self, query: str, candidates: List[Dict[str, Any]]) -> RerankerResult:
-        """Phase 3: LLM + Cross-Encoder Reranking (The 'Smart' Stage)."""
         return self.reranker.rerank(query, candidates, top_n=self.FINAL_TOP_K)
 
     @track_latency
     def _check_answerable(self, user_input: str, chunks: List[Dict[str, Any]]) -> Optional[float]:
-        """Phase 4a: Answerability gate. Like the reranker, it never blocks an answer on its own failure."""
+        """Answerability gate. Like the reranker, it never blocks an answer on its own failure."""
         try:
             return self.synthesizer.answerable_probability(user_input, chunks)
         except Exception as e:
@@ -150,7 +156,6 @@ class ChatManager:
 
     @track_latency
     def _synthesize(self, user_input: str, chunks: List[Dict[str, Any]]) -> SynthesizedAnswer:
-        """Phase 4: Final Synthesis."""
         return self.synthesizer.generate_answer(user_input, chunks)
 
     def _log_interaction(
@@ -163,10 +168,8 @@ class ChatManager:
             displacement_score: float,
             answerable_probability: Optional[float],
         ) -> None:
-        """Phase 5: Telemetry Persistence."""
         total_time: int = sum(self.latencies.values())
 
-        # Safe extraction of the top score
         top_score: Optional[float] = chunks[0].get('rrf_score') if chunks else None
 
         telemetry: Dict[str, Any] = {
@@ -196,12 +199,8 @@ class ChatManager:
             print(f"⚠️ Telemetry logging failed: {e}")
 
     def _display_result(self, answer: str, extracted: Dict[str, Any], sources: List[Dict[str, Any]]) -> None:
-        """Phase 5: UI Output."""
-        company: str = cast(str, extracted.get('company', 'Unknown'))
-        fy: str = cast(str, extracted.get('fy', 'All Time'))
-
         print(f"\n{'=' * 15} VERBATIM RESPONSE {'=' * 15}")
-        print(f"Context: {company} | {fy}")
+        print(f"Context: {format_scope(extracted)}")
         print("-" * 50)
         print(answer)
         if sources:
@@ -209,17 +208,37 @@ class ChatManager:
         print(f"{'=' * 50}\n")
 
     def run_pipeline(self, user_input: str) -> PipelineState:
-        """Main Orchestrator: runs the LangGraph pipeline (verbatim/graph.py) and shows the result."""
+        """Runs the LangGraph pipeline (verbatim/graph.py) and shows the result."""
         self.latencies = {}
+        self.stop_reason = ""
 
-        state = run_graph(self.graph, user_input)
+        try:
+            state = run_graph(self.graph, user_input, list(self.history))
+        except Exception:
+            # The failed turn's scope is lost with it, so a follow-up would resolve against an older turn.
+            self.reset()
+            raise
 
-        if state.get("stopped_at") == "retrieve":
-            print("⚠️ No relevant data found.")
         extracted = state.get("extracted")
+        if extracted is not None and extracted["question"].strip() != user_input.strip():
+            print(f"🔎 Interpreted as: {extracted['question']}")
+        if state.get("stopped_at") == "retrieve" and extracted is not None:
+            self.stop_reason = "No relevant data found."
+            print(f"⚠️ {self.stop_reason} Searched: {format_scope(extracted)}")
         if "answer" in state and extracted is not None:
             self._display_result(state["answer"], extracted, state.get("sources", []))
+
+        self.history.append(Turn(
+            question=user_input,
+            extracted=extracted,
+            answer=state.get("answer", self.stop_reason),
+            sources=state.get("sources", []),
+        ))
         return state
+
+    def reset(self) -> None:
+        """Start a new conversation: later questions no longer build on earlier ones."""
+        self.history.clear()
 
 
 if __name__ == "__main__":
@@ -229,10 +248,14 @@ if __name__ == "__main__":
             prompt: str = input("💬 Question: ").strip()
             if prompt.lower() in ['exit', 'quit']:
                 break
-            if prompt:
+            if prompt.lower() == 'reset':
+                manager.reset()
+                print("🧹 Started a new conversation.")
+            elif prompt:
                 manager.run_pipeline(prompt)
         except (KeyboardInterrupt, EOFError):
             break
         except Exception as e:
             # One failed question (e.g. a malformed model reply) shouldn't end the session.
             print(f"❌ Couldn't answer that: {type(e).__name__}: {e}")
+            print("🧹 Started a new conversation, so ask your next question in full.")

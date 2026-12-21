@@ -12,7 +12,6 @@ def run_migrations() -> None:
     assert conn_str is not None, "DATABASE_URL must be set"
     migration_dir = Path("migrations")
 
-    # Get all .sql files and sort them to ensure 0001 runs before 0002
     sql_files = sorted(migration_dir.glob("*.sql"))
 
     with psycopg.connect(conn_str) as conn:

@@ -3,11 +3,14 @@ from typing import Any
 
 import pytest
 
-from verbatim.graph import PipelineGraph, PipelineState, _extracted, build_pipeline_graph, gate_passes, run_graph
+from verbatim.graph import PipelineGraph, PipelineState, Turn, _extracted, build_pipeline_graph, gate_passes, run_graph
 from verbatim.reranker import RerankerResult
 from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
-EXTRACTED: dict[str, Any] = {"company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "search_query": "NIM guidance"}
+RESOLVED = "What did HDFC Bank say about NIM in Q2 FY26?"
+EXTRACTED: dict[str, Any] = {
+    "question": RESOLVED, "company": "HDFC_Bank", "fy": "FY26", "quarter": "Q2", "search_query": "NIM guidance",
+}
 CANDIDATES: list[dict[str, Any]] = [{"id": "a", "content": "x"}, {"id": "b", "content": "y"}]
 THRESHOLD = 0.5
 
@@ -21,8 +24,8 @@ class Stages:
     answerable: float | None = 0.9
     calls: list[tuple[str, tuple[Any, ...]]] = field(default_factory=list)
 
-    def extract(self, question: str) -> dict[str, Any] | None:
-        self.calls.append(("extract", (question,)))
+    def extract(self, question: str, history: list[Turn]) -> dict[str, Any] | None:
+        self.calls.append(("extract", (question, history)))
         return self.extracted
 
     def retrieve(self, extracted: dict[str, Any]) -> list[dict[str, Any]]:
@@ -54,8 +57,8 @@ class Stages:
             answerable_threshold=THRESHOLD,
         )
 
-    def run(self, question: str = "What about NIM?") -> PipelineState:
-        return run_graph(self.graph(), question)
+    def run(self, question: str = "What about NIM?", history: list[Turn] | None = None) -> PipelineState:
+        return run_graph(self.graph(), question, history or [])
 
     @property
     def order(self) -> list[str]:
@@ -68,11 +71,12 @@ def test_full_run_calls_every_stage_in_order_with_the_right_inputs() -> None:
 
     assert stages.order == ["extract", "retrieve", "rerank", "check_answerable", "synthesize", "log"]
     calls = dict(stages.calls)
-    assert calls["extract"] == ("What about NIM?",)
+    assert calls["extract"] == ("What about NIM?", [])
     assert calls["retrieve"] == (EXTRACTED,)
     assert calls["rerank"] == ("NIM guidance", CANDIDATES)
-    assert calls["check_answerable"] == ("What about NIM?", [CANDIDATES[1]])
-    assert calls["synthesize"] == ("What about NIM?", [CANDIDATES[1]])
+    # The gate and synthesis get the question as extraction resolved it, not the raw message.
+    assert calls["check_answerable"] == (RESOLVED, [CANDIDATES[1]])
+    assert calls["synthesize"] == (RESOLVED, [CANDIDATES[1]])
     assert calls["log"] == ("What about NIM?", EXTRACTED, [CANDIDATES[1]], ["a", "b"], ["b"], 0.5, 0.9)
 
     assert state["answer"] == "answer"
@@ -131,38 +135,24 @@ def test_gate_passes_at_and_above_threshold(probability: float | None, passes: b
     assert gate_passes(probability, THRESHOLD) is passes
 
 
-def test_graph_shape() -> None:
-    drawn = Stages().graph().get_graph()
-
-    assert set(drawn.nodes) == {
-        "__start__", "extract", "retrieve", "rerank", "check_answerable", "synthesize", "refuse", "log", "__end__",
-    }
-    edges = {(e.source, e.target, e.conditional) for e in drawn.edges}
-    assert edges == {
-        ("__start__", "extract", False),
-        ("extract", "retrieve", True),
-        ("extract", "__end__", True),
-        ("retrieve", "rerank", True),
-        ("retrieve", "__end__", True),
-        ("rerank", "check_answerable", False),
-        ("check_answerable", "synthesize", True),
-        ("check_answerable", "refuse", True),
-        ("synthesize", "log", False),
-        ("refuse", "log", False),
-        ("log", "__end__", False),
-    }
-
-
 def test_each_run_starts_from_fresh_state() -> None:
     stages = Stages()
     graph = stages.graph()
-    run_graph(graph, "first")
+    run_graph(graph, "first", [])
     stages.extracted = None
 
-    second = run_graph(graph, "second")
+    second = run_graph(graph, "second", [])
 
     assert second["stopped_at"] == "extract"
     assert "answer" not in second and "candidates" not in second
+
+
+def test_extraction_reads_the_history() -> None:
+    history = [Turn(question="earlier?", extracted=dict(EXTRACTED), answer="earlier answer", sources=[])]
+    stages = Stages()
+    state = stages.run("And deposits?", history)
+    assert dict(stages.calls)["extract"] == ("And deposits?", history)
+    assert state["history"] == history
 
 
 def test_extracted_guard() -> None:

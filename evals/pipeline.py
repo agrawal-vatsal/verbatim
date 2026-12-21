@@ -11,7 +11,6 @@ Run:   make eval-pipeline   (local: Ollama calls per case)
 import argparse
 from typing import Any, Protocol
 
-from evals import harness
 from evals.harness import CaseResult, finish, load_cases, require_env, run_cases
 from evals.synthesis import (
     Citation,
@@ -30,8 +29,6 @@ from verbatim.synthesizer import REFUSAL_TEXT, SynthesizedAnswer
 
 NAME = "pipeline"
 DEFAULT_THRESHOLD = 0.8
-DATASETS_DIR = harness.DATASETS_DIR
-RESULTS_DIR = harness.RESULTS_DIR
 
 SETUP_HINT = "Run: make db-up && make db-init && make download && make ingest"
 STAGES = ("extract", "retrieve")  # stages that can stop the pipeline early
@@ -132,9 +129,9 @@ def evaluate_case(case: dict[str, Any], manager: ManagerLike) -> CaseResult:
         else:
             reranked = manager._rerank(str(extracted["search_query"]), candidates)
             chunks = reranked["chunks"]
-            probability = manager._check_answerable(question, chunks)
+            probability = manager._check_answerable(extracted["question"], chunks)
             gated = not gate_passes(probability, manager.ANSWERABLE_THRESHOLD)
-            result = SynthesizedAnswer(text=REFUSAL_TEXT, sources=[]) if gated else manager._synthesize(question, chunks)
+            result = SynthesizedAnswer(text=REFUSAL_TEXT, sources=[]) if gated else manager._synthesize(extracted["question"], chunks)
             answer = result["text"]
             citations = source_citations(result["sources"])
             inline, inline_malformed = parse_citations(answer)
@@ -150,7 +147,7 @@ def evaluate_case(case: dict[str, Any], manager: ManagerLike) -> CaseResult:
             scores["scope_respected_candidates"] = chunks_in_scope(candidates, expected_scope)
             scores["scope_respected_chunks"] = chunks_in_scope(chunks, expected_scope)
             scores["scope_respected_citations"] = citations_in_scope(citations, expected_scope)
-            scores["citations_valid"] = citations_valid(citations, [], chunks)
+            scores["citations_valid"] = citations_valid(citations, chunks)
             scores["text_free_of_citations"] = 0.0 if inline or inline_malformed else 1.0
             scores["answer_nonempty"] = 1.0 if answer.strip() else 0.0
             if case.get("expect_not_found"):
@@ -195,10 +192,10 @@ def main(argv: list[str] | None = None) -> int:
     from scripts.chat import ChatManager
 
     manager = ChatManager()
-    cases = load_cases("pipeline.jsonl", DATASETS_DIR)
+    cases = load_cases("pipeline.jsonl")
     print(f"Running {len(cases)} pipeline cases")
     results = run_cases(cases, lambda case: evaluate_case(case, manager))
-    return finish(NAME, results, args.threshold, results_dir=RESULTS_DIR)
+    return finish(NAME, results, args.threshold)
 
 
 if __name__ == "__main__":

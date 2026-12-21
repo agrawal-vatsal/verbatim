@@ -47,10 +47,27 @@ def test_chat_model_reads_overrides_from_env(monkeypatch: pytest.MonkeyPatch) ->
     assert model.reasoning is False  # thinking would spend the max_tokens budget before the answer
 
 
-@pytest.mark.parametrize("url", ["http://localhost:11434", "http://host.docker.internal:11434", "https://ollama.example.com"])
+@pytest.mark.parametrize("url", [
+    "http://localhost:11434", "http://0.0.0.0:11434", "http://host.docker.internal:11434",
+    "https://ollama.example.com", "https://notollama.com",
+])
 def test_uses_the_configured_ollama_url(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     monkeypatch.setenv("OLLAMA_BASE_URL", url)
     assert llm.chat_model(temperature=0, max_tokens=64).base_url == url
+
+
+@pytest.mark.parametrize("url", ["localhost:11434", "127.0.0.1:11434", "ftp://127.0.0.1:11434", "http://:11434"])
+def test_rejects_an_ollama_url_without_scheme_or_host(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    monkeypatch.setenv("OLLAMA_BASE_URL", url)
+    with pytest.raises(ValueError, match="must be a URL like http://127.0.0.1:11434"):
+        llm.base_url()
+
+
+@pytest.mark.parametrize("url", ["https://ollama.com", "http://OLLAMA.com:11434", "https://api.ollama.com/v1"])
+def test_rejects_ollamas_hosted_service(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    monkeypatch.setenv("OLLAMA_BASE_URL", url)
+    with pytest.raises(ValueError, match="Ollama's hosted service"):
+        llm.chat_model(temperature=0, max_tokens=64)
 
 
 @pytest.mark.parametrize("name", ["gpt-oss:120b-cloud", "kimi-k2:1t-cloud", "deepseek-v3.1:cloud"])

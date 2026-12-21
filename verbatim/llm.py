@@ -3,6 +3,7 @@
 import os
 from collections.abc import Mapping
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import ollama
 from langchain_ollama import ChatOllama, OllamaEmbeddings
@@ -25,7 +26,14 @@ OutputFormat = Literal["json"] | dict[str, Any] | None
 
 
 def base_url() -> str:
-    return os.getenv("OLLAMA_BASE_URL", DEFAULT_BASE_URL)
+    """The Ollama server every model runs on: any server you run, never Ollama's hosted service."""
+    url = os.getenv("OLLAMA_BASE_URL", DEFAULT_BASE_URL)
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"OLLAMA_BASE_URL must be a URL like {DEFAULT_BASE_URL}, got {url!r}")
+    if parsed.hostname == "ollama.com" or parsed.hostname.endswith(".ollama.com"):
+        raise ValueError(f"OLLAMA_BASE_URL {url!r} is Ollama's hosted service; point it at an Ollama server you run")
+    return url
 
 
 def local_model(name: str) -> str:

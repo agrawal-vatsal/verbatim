@@ -127,7 +127,7 @@ OLLAMA_MODEL=gemma4:12b
 OLLAMA_NUM_CTX=8192
 ```
 
-`OLLAMA_BASE_URL` can point at any Ollama server; it defaults to this machine. Ollama's `-cloud` models are refused. The embedding model is fixed in `verbatim/llm.py` because changing it needs a migration and a re-ingest.
+`OLLAMA_BASE_URL` can point at any Ollama server you run, written with `http://` or `https://`; it defaults to this machine. Ollama's hosted service (`ollama.com`) and its `-cloud` models are refused, so questions and transcripts never leave servers you control. The embedding model is fixed in `verbatim/llm.py` because changing it needs a migration and a re-ingest.
 
 ### 2b. Install Ollama and pull the models
 
@@ -135,7 +135,7 @@ OLLAMA_NUM_CTX=8192
 make models
 ```
 
-This installs Ollama with Homebrew if it's missing (or upgrades it below 0.40.15), starts it, and pulls whatever is missing of the models below. When `OLLAMA_BASE_URL` points at another machine, nothing is installed here: it pulls the missing models on that server, or, if it can't reach the server, lists them for you to pull there and lets `make setup` carry on.
+This installs Ollama with Homebrew if it's missing (or upgrades it below 0.40.15), starts it, and pulls whatever is missing of the models below. When `OLLAMA_BASE_URL` points at another machine, nothing is installed here: it pulls the missing models on that server. If it can't reach the server, it stops and lists the models to pull there. Any address of this machine (`localhost`, `0.0.0.0`, its own IP) counts as local.
 
 The models:
 
